@@ -1,0 +1,58 @@
+{
+  "name": "Holiday Season Campaign",
+  "description": "Multi-variant test for holiday messaging and seasonal promotions",
+  "goal": "increase_conversions",
+  "hypothesis": "Holiday-themed messaging will resonate better with seasonal shoppers and increase conversions by 20%",
+  "target_audience": "Holiday shoppers, ages 25-55",
+  "variants": [
+    {
+      "variant_id": "A",
+      "name": "Standard (Control)",
+      "description": "Regular messaging without holiday theme",
+      "is_control": true,
+      "config": {
+        "style_theme": "minimal",
+        "messaging_tone": "professional"
+      }
+    },
+    {
+      "variant_id": "B",
+      "name": "Holiday Cheerful",
+      "description": "Cheerful holiday messaging with festive elements",
+      "config": {
+        "style_theme": "friendly",
+        "messaging_tone": "friendly",
+        "cta_text": "Perfect Holiday Gift! 🎁",
+        "headline": "Spread Holiday Joy with the Perfect Gift"
+      }
+    },
+    {
+      "variant_id": "C",
+      "name": "Holiday Urgent",
+      "description": "Holiday messaging with delivery urgency",
+      "config": {
+        "style_theme": "urgent",
+        "messaging_tone": "urgent",
+        "cta_text": "Order Now for Holiday Delivery!",
+        "headline": "Last Chance for Christmas Delivery!"
+      }
+    },
+    {
+      "variant_id": "D",
+      "name": "Holiday Premium",
+      "description": "Premium holiday gift positioning",
+      "config": {
+        "style_theme": "premium",
+        "messaging_tone": "professional",
+        "cta_text": "Give the Gift of Excellence",
+        "headline": "Luxury Holiday Gifts That Impress"
+      }
+    }
+  ],
+  "traffic_split": {
+    "A": 0.25,
+    "B": 0.25,
+    "C": 0.25,
+    "D": 0.25
+  }
+}

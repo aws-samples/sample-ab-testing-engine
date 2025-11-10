@@ -1,0 +1,133 @@
+{
+  "experiment_id": "product-page-cta-test",
+  "name": "Premium Headphones CTA Optimization",
+  "description": "Test different CTA button styles, messaging, and incentives for premium headphones product page to optimize conversion rates",
+  "goal": "increase_conversions",
+  "hypothesis": "Adding visual elements (emojis) and incentives (free shipping) will increase add-to-cart conversions by 20%",
+  "target_audience": "Premium headphones product page visitors",
+  "product_context": {
+    "product_name": "Premium Headphones",
+    "price": 199.99,
+    "category": "Electronics",
+    "features": [
+      "Noise cancellation",
+      "30-hour battery",
+      "Bluetooth 5.0"
+    ]
+  },
+  "success_metrics": {
+    "primary": "add_to_cart_conversion_rate",
+    "secondary": [
+      "button_click_rate",
+      "page_engagement_time",
+      "bounce_rate"
+    ]
+  },
+  "variants": [
+    {
+      "variant_id": "A",
+      "name": "Control CTA",
+      "description": "Clean, minimal CTA button without additional messaging or incentives",
+      "is_control": true,
+      "config": {
+        "ctaButton": {
+          "text": "Buy Now",
+          "color": "#007bff",
+          "hasEmoji": false
+        },
+        "messaging": {
+          "showFreeShipping": false,
+          "incentiveText": null
+        },
+        "layout": {
+          "buttonSize": "medium",
+          "position": "bottom"
+        }
+      }
+    },
+    {
+      "variant_id": "B",
+      "name": "Visual Enhanced CTA",
+      "description": "CTA button with shopping cart emoji to add visual appeal and clarity",
+      "config": {
+        "ctaButton": {
+          "text": "Buy Now 🛒",
+          "color": "#28a745",
+          "hasEmoji": true
+        },
+        "messaging": {
+          "showFreeShipping": false,
+          "incentiveText": null
+        },
+        "layout": {
+          "buttonSize": "medium",
+          "position": "bottom"
+        }
+      }
+    },
+    {
+      "variant_id": "C",
+      "name": "Incentive-Driven CTA",
+      "description": "CTA with free shipping banner to reduce purchase friction and add value proposition",
+      "config": {
+        "ctaButton": {
+          "text": "Buy Now",
+          "color": "#dc3545",
+          "hasEmoji": false
+        },
+        "messaging": {
+          "showFreeShipping": true,
+          "incentiveText": "Free shipping on all orders!"
+        },
+        "layout": {
+          "buttonSize": "medium",
+          "position": "bottom"
+        }
+      }
+    }
+  ],
+  "traffic_split": {
+    "A": 0.34,
+    "B": 0.33,
+    "C": 0.33
+  },
+  "duration_days": 14,
+  "minimum_sample_size": 1000,
+  "statistical_significance_threshold": 0.05,
+  "tracking_events": [
+    {
+      "event_name": "page_visit",
+      "description": "User visits the premium headphones product page"
+    },
+    {
+      "event_name": "button_click",
+      "description": "User clicks the CTA button",
+      "properties": [
+        "button_id",
+        "variant_id"
+      ]
+    },
+    {
+      "event_name": "add_to_cart",
+      "description": "User successfully adds product to cart",
+      "properties": [
+        "product_id",
+        "price",
+        "variant_id"
+      ],
+      "conversion_value": 199.99
+    }
+  ],
+  "business_rules": {
+    "exclude_mobile_users": false,
+    "exclude_returning_customers": false,
+    "minimum_session_duration": 5,
+    "geographic_restrictions": []
+  },
+  "implementation_notes": {
+    "frontend_component": "ProductPage.tsx",
+    "experiment_hook": "useABTestingSDK",
+    "variant_assignment": "Client-side via getVariant() method",
+    "tracking_method": "Event-based tracking with trackButtonClick() and trackConversion()"
+  }
+}

@@ -1,0 +1,33 @@
+{
+  "name": "Simple A/B Test Template",
+  "description": "Basic two-variant test for quick experimentation",
+  "goal": "increase_conversions",
+  "hypothesis": "The test variant will outperform the control",
+  "target_audience": "All users",
+  "variants": [
+    {
+      "variant_id": "A",
+      "name": "Control",
+      "description": "Current version (control)",
+      "is_control": true,
+      "config": {
+        "style_theme": "minimal",
+        "messaging_tone": "neutral"
+      }
+    },
+    {
+      "variant_id": "B",
+      "name": "Test",
+      "description": "New version to test",
+      "config": {
+        "style_theme": "bold",
+        "messaging_tone": "friendly",
+        "cta_text": "Try It Now!"
+      }
+    }
+  ],
+  "traffic_split": {
+    "A": 0.5,
+    "B": 0.5
+  }
+}
