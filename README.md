@@ -10,108 +10,69 @@ This system revolutionizes traditional A/B testing by incorporating artificial i
 
 ![AWS A/B Testing Engine Architecture](infrastructure/ab_test_architecture.png)
 
-### Architecture Overview
-
-The system follows AWS Well-Architected principles with the following key components:
-
-**Global Services:**
-
-- **Amazon CloudFront** - Global CDN with custom origins pointing to VPC
-- **Amazon S3** - Static frontend hosting and event log storage
-
-**VPC Infrastructure (us-east-1):**
-
-- **Public Subnets** - Internet Gateway and Amazon CloudFront VPC Origin (2 AZs)
-- **Private Subnets** - Internal ALB, AWS Fargate services (2 AZs)
-- **Interface Endpoints** - Private connectivity to Amazon Bedrock, Amazon ECR, Amazon CloudWatch
-- **Gateway Endpoints** - Private connectivity to Amazon DynamoDB, Amazon S3
-
-**Compute Layer:**
-
-- **Elastic Load Balancing** - Internal load balancing across containers
-- **AWS Fargate** - Serverless container orchestration
-- **FastAPI Application** - AI-powered A/B testing engine
-- **MCP Server** - Enhanced context analysis for AI decisions
-
-**Data & AI Services:**
-
-- **Amazon DynamoDB** - Experiments, events, assignments, profiles, batch (5 tables)
-- **Amazon Bedrock** - AI-powered variant selection via Claude
-- **Amazon S3** - Event logs and analytics storage
-- **Amazon ECR** - Container image registry
-
-**Security & Monitoring:**
-
-- **Amazon CloudWatch** - Centralized logging and monitoring
-- **AWS IAM** - Role-based access control
-- **AWS KMS** - Encryption key management
-- **Amazon VPC Endpoints** - Private AWS service connectivity
-
 ### Data Flow
-
-Data Flow
 
 1. User Request Initiation
 
-- Users access the A/B Testing Engine application through web browsers and mobile clients
-- AWS WAF protects against common web exploits, SQL injection, and DDoS attacks before requests reach Amazon CloudFront
+   - Users access the A/B Testing Engine application through web browsers and mobile clients
+   - AWS WAF protects against common web exploits, SQL injection, and DDoS attacks before requests reach Amazon CloudFront
 
 2. Global Content Distribution
 
-- Amazon CloudFront serves as the global content delivery network (CDN)
-- Amazon CloudFront handles two distinct traffic patterns:
-  - Static Assets: HTML, CSS, JavaScript, and images are cached and served directly from the edge locations
-  - API Requests: Dynamic API calls are routed to the VPC Origin for backend processing
+   - Amazon CloudFront serves as the global content delivery network (CDN)
+   - Amazon CloudFront handles two distinct traffic patterns:
+     - Static Assets: HTML, CSS, JavaScript, and images are cached and served directly from the edge locations
+     - API Requests: Dynamic API calls are routed to the VPC Origin for backend processing
 
 3. Amazon S3 Origin (Static Content)
 
-- Amazon S3 Bucket (Frontend) stores the static web application assets
-- Amazon CloudFront retrieves and caches static content from this bucket
+   - Amazon S3 Bucket (Frontend) stores the static web application assets
+   - Amazon CloudFront retrieves and caches static content from this bucket
 
 4. VPC Origin (API Traffic)
 
-- Amazon CloudFront VPC Origin configuration establishes a private connection to the Amazon VPC
-- API requests are forwarded from Amazon CloudFront edge locations to the VPC Origin endpoint
-- Traffic remains on the AWS private network without traversing the public internet
+   - Amazon CloudFront VPC Origin configuration establishes a private connection to the Amazon VPC
+   - API requests are forwarded from Amazon CloudFront edge locations to the VPC Origin endpoint
+   - Traffic remains on the AWS private network without traversing the public internet
 
 5. Internal Load Balancing
 
-- Application Load Balancer (Internal) receives API traffic from the VPC Origin
-- ALB performs health checks on AWS Fargate tasks to ensure traffic routes only to healthy containers
-- Distributes incoming requests across multiple Amazon ECS tasks for high availability
+   - Application Load Balancer (Internal) receives API traffic from the VPC Origin
+   - ALB performs health checks on AWS Fargate tasks to ensure traffic routes only to healthy containers
+   - Distributes incoming requests across multiple Amazon ECS tasks for high availability
 
 6. FastAPI Processing
 
-- FastAPI service receives HTTP requests from the ALB
-- Implements the core A/B testing API endpoints
+   - FastAPI service receives HTTP requests from the ALB
+   - Implements the core A/B testing API endpoints
 
 7. AI-Powered Variant Selection
 
-- FastAPI → Amazon Bedrock (via Interface Endpoint):
-  - FastAPI sends experiment context and user attributes to Amazon Bedrock
-  - Requests include MCP tool definitions for data access
-  - Amazon Bedrock uses Claude for intelligent variant selection
-- Amazon Bedrock Guardrails:
-  - Validates input prompts for safety and compliance
-  - Filters responses to prevent sensitive data exposure
-  - Ensures AI outputs adhere to content policies
-- FastAPI Internal Tool Execution:
-  - Amazon Bedrock requests tool execution via API responses
-  - FastAPI's BedrockMCPHandler executes tools by calling internal MCP Server methods
+   - FastAPI → Amazon Bedrock (via Interface Endpoint):
+     - FastAPI sends experiment context and user attributes to Amazon Bedrock
+     - Requests include MCP tool definitions for data access
+     - Amazon Bedrock uses Claude for intelligent variant selection
+   - Amazon Bedrock Guardrails:
+     - Validates input prompts for safety and compliance
+     - Filters responses to prevent sensitive data exposure
+     - Ensures AI outputs adhere to content policies
+   - FastAPI Internal Tool Execution:
+     - Amazon Bedrock requests tool execution via API responses
+     - FastAPI's BedrockMCPHandler executes tools by calling internal MCP Server methods
 
 8. MCP Tool Execution
 
-- Amazon Bedrock AI decides which tools to call and returns tool_use instructions
-- FastAPI's Tool Registry maps tool names to MCP Server methods via direct Python calls
-- MCP Server executes registered tools within the same process
-- Tool results are returned directly to Amazon Bedrock for final decision-making
+   - Amazon Bedrock AI decides which tools to call and returns tool_use instructions
+   - FastAPI's Tool Registry maps tool names to MCP Server methods via direct Python calls
+   - MCP Server executes registered tools within the same process
+   - Tool results are returned directly to Amazon Bedrock for final decision-making
 
 9. Data Persistence Layer
 
-- Gateway Endpoint (Amazon DynamoDB) provides private connectivity to Amazon DynamoDB
-- MCP Server performs CRUD operations on Amazon DynamoDB tables
+   - Gateway Endpoint (Amazon DynamoDB) provides private connectivity to Amazon DynamoDB
+   - MCP Server performs CRUD operations on Amazon DynamoDB tables
 
-Additional Integration Flow:
+**Additional Integration Flow:**
 
 Container Orchestration
 
@@ -294,52 +255,6 @@ For detailed experiment creation guide, see [Experiment Guide](backend/experimen
 - **Error Handling**: Graceful degradation and fallback strategies
 - **Debug Mode**: Comprehensive logging and monitoring capabilities
 
-## Using This Repository for A/B Testing Integration
-
-### For Product Teams
-
-1. **Quick Integration**: Use the TypeScript SDK for immediate A/B testing capabilities
-2. **Demo Application**: Reference the React frontend for implementation patterns
-3. **API Integration**: Direct API access for custom implementations
-4. **Analytics Dashboard**: Built-in performance monitoring and insights
-
-### For Engineering Teams
-
-1. **Infrastructure Templates**: CloudFormation templates for AWS deployment
-2. **Container Deployment**: Docker-based deployment with ECS
-3. **Monitoring Setup**: CloudWatch integration for observability
-4. **Development Environment**: Complete local development setup
-
-### For Data Science Teams
-
-1. **AI Model Integration**: Amazon Bedrock integration patterns
-2. **Behavioral Analytics**: User profiling and segmentation capabilities
-3. **Performance Analysis**: Statistical significance and confidence intervals
-4. **Custom Context**: MCP server for rich AI context provision
-
-### Integration Approaches
-
-**1. SDK Integration (Recommended)**
-
-- Install the TypeScript SDK in your application
-- Initialize with your backend endpoint
-- Use React Context pattern for state management
-- Track events and get variant assignments
-
-**2. Direct API Integration**
-
-- Use REST API endpoints directly
-- Implement your own event tracking
-- Custom variant selection logic
-- Full control over integration
-
-**3. Infrastructure Deployment**
-
-- Deploy the complete system to your AWS account
-- Customize for your specific requirements
-- Scale according to your traffic patterns
-- Integrate with existing monitoring systems
-
 ## Repository Structure
 
 - **`/frontend`** - React TypeScript demo application with SDK integration examples
@@ -348,29 +263,6 @@ For detailed experiment creation guide, see [Experiment Guide](backend/experimen
 - **`/infrastructure`** - CloudFormation templates for AWS deployment
 
 Each component has detailed README files with setup instructions, API documentation, and integration examples.
-
-## Key Benefits
-
-### For Businesses
-
-- **Increased Conversion Rates**: AI-driven optimization improves performance
-- **Reduced Development Time**: Ready-to-use SDK and infrastructure
-- **Cost-Effective Scaling**: ECS-based architecture with predictable pricing
-- **Real-time Insights**: Immediate feedback on experiment performance
-
-### For Developers
-
-- **Type Safety**: Full TypeScript support with comprehensive type definitions
-- **Modern Architecture**: Container-based deployment with auto-scaling
-- **Easy Integration**: Simple SDK with React Context patterns
-- **Comprehensive Testing**: Unit tests, integration tests, and demo applications
-
-### For Data Scientists
-
-- **Rich Context**: MCP server provides comprehensive user context to AI models
-- **Behavioral Analytics**: Deep user profiling and segmentation capabilities
-- **Statistical Rigor**: Proper significance testing and confidence intervals
-- **Extensible AI**: Easy integration with additional AI models and services
 
 ## Security Considerations
 
@@ -412,51 +304,35 @@ Each component has detailed README files with setup instructions, API documentat
 
 1. **SSL/TLS Certificate Management**
 
-   ```bash
-   # Add ACM certificate to ALB for end-to-end encryption
-   # Update security groups to require HTTPS (port 443)
-   # Configure certificate auto-renewal
-   ```
+   - Add ACM certificate to ALB for end-to-end encryption
+   - Update security groups to require HTTPS (port 443)
+   - Configure certificate auto-renewal
 
 2. **Enhanced WAF Configuration**
 
-   ```bash
-   # Add custom WAF rules for your application patterns
-   # Configure geo-blocking for high-risk regions
-   # Implement bot detection and mitigation
-   # Add custom rate limiting per API endpoint
-   ```
+   - Add custom WAF rules for your application patterns
+   - Configure geo-blocking for high-risk regions
+   - Implement bot detection and mitigation
+   - Add custom rate limiting per API endpoint
 
 3. **Network Security Hardening**
-   ```bash
-   # Enable VPC Flow Logs for security monitoring
-   # Configure Network ACLs for additional subnet-level protection
-   # Implement AWS Shield Advanced for DDoS protection
-   # Add CloudTrail for API activity logging
-   ```
+   - Enable VPC Flow Logs for security monitoring
+   - Configure Network ACLs for additional subnet-level protection
+   - Implement AWS Shield Advanced for DDoS protection
+   - Add CloudTrail for API activity logging
 
 **Application Security:**
 
-4. **API Security**
+4. **Authentication & Authorization**
 
-   ```bash
-   # Implement JWT token validation
-   # Add request/response validation schemas
-   # Configure CORS policies appropriately
-   ```
+   - Implement proper authentication mechanisms for production access
+   - Configure role-based access control (RBAC) for different user types
+   - Use OAuth 2.0 / OpenID Connect for secure login flows
+   - Implement API key management for programmatic access
+   - Add multi-factor authentication (MFA) for administrative users
+   - Configure session management with secure token handling
 
-5. **Authentication & Authorization**
-
-   ```bash
-   # Implement proper authentication mechanisms for production access
-   # Configure role-based access control (RBAC) for different user types
-   # Use OAuth 2.0 / OpenID Connect for secure login flows
-   # Implement API key management for programmatic access
-   # Add multi-factor authentication (MFA) for administrative users
-   # Configure session management with secure token handling
-   ```
-
-6. **Bedrock Guardrails (Optional)**
+5. **Bedrock Guardrails (Optional)**
 
    Amazon Bedrock Guardrails provide additional content safety and responsible AI controls for your A/B testing system.
 
@@ -470,7 +346,7 @@ Each component has detailed README files with setup instructions, API documentat
    **Implementation Details:**
 
    - **Location**: `backend/services/bedrock_service.py` and `backend/mcp_server/bedrock_mcp_handler.py`
-   - **Status**: Implemented but disabled by default - user configurable
+   - **Status**: Implemented - user configurable
    - **Configuration**: Environment variable controlled
 
    **Quick Setup:**
