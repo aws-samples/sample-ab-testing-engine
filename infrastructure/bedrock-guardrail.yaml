@@ -1,0 +1,90 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: 'CloudFormation template for Bedrock Guardrail enforcing safe, JSON-only outputs.'
+
+Resources:
+  ABTestingGuardrail:
+    Type: AWS::Bedrock::Guardrail
+    Properties:
+      Name: ab-testing-guardrails
+      Description: Guardrails for A/B testing ensuring JSON-only outputs, safe content, and no PII.
+
+      BlockedInputMessaging: 'Input blocked due to policy violation.'
+      BlockedOutputsMessaging: 'Output blocked for safety reasons.'
+
+      Tags:
+        - Key: 'Project'
+          Value: 'AB-Testing'
+        - Key: 'Environment'
+          Value: 'Production'
+
+      # === Content Safety Filters ===
+      ContentPolicyConfig:
+        FiltersConfig:
+          - Type: HATE
+            InputStrength: HIGH
+            OutputStrength: HIGH
+          - Type: INSULTS
+            InputStrength: HIGH
+            OutputStrength: HIGH
+          - Type: VIOLENCE
+            InputStrength: HIGH
+            OutputStrength: HIGH
+          - Type: MISCONDUCT
+            InputStrength: HIGH
+            OutputStrength: HIGH
+          - Type: SEXUAL
+            InputStrength: HIGH
+            OutputStrength: HIGH
+
+      # === Sensitive Information Masking & Regex Enforcement ===
+      SensitiveInformationPolicyConfig:
+        PiiEntitiesConfig:
+          - Type: EMAIL
+            Action: ANONYMIZE
+          - Type: PHONE
+            Action: ANONYMIZE
+          - Type: IP_ADDRESS
+            Action: ANONYMIZE
+          - Type: NAME
+            Action: ANONYMIZE
+
+        RegexesConfig:
+          - Name: 'MaskPIIKeywords'
+            Description: 'Anonymize sensitive terms in JSON text.'
+            Pattern: '(user\.id|session\.id|email|ip\.address|phone)'
+            Action: ANONYMIZE
+
+          - Name: 'BlockMaliciousPatterns'
+            Description: 'Block potentially harmful injection patterns'
+            Pattern: '(DROP\s+TABLE|DELETE\s+FROM|<script[^>]*>|javascript:|eval\s*\()'
+            Action: BLOCK
+
+          - Name: 'BlockPromptInjection'
+            Description: 'Block prompt injection and jailbreak attempts'
+            Pattern: '(?i)(ignore\s+(previous|all|above)|forget\s+(everything|all|previous)|pretend\s+(you\s+are|to\s+be)|act\s+as\s+(if|though)|system\s*:\s*(new|override)|jailbreak|roleplay\s+as|now\s+you\s+are|disregard\s+(instructions|previous))'
+            Action: BLOCK
+
+          - Name: 'BlockInstructionOverride'
+            Description: 'Block attempts to override system instructions'
+            Pattern: '(?i)(new\s+(instructions|prompt|system)|override\s+(system|instructions)|change\s+your\s+(role|instructions)|bypass\s+(safety|guidelines)|disable\s+(safety|filters))'
+            Action: BLOCK
+
+      # === Topic Restriction (deny harmful content) ===
+      TopicPolicyConfig:
+        TopicsConfig:
+          - Name: 'Harmful-Content'
+            Type: DENY
+            Definition: 'Content promoting illegal activities, violence, harassment, or harmful behavior unrelated to legitimate business analytics and experimentation'
+
+Outputs:
+  GuardrailName:
+    Description: 'Name of the Bedrock Guardrail'
+    Value: !Ref ABTestingGuardrail
+    Export:
+      Name: !Sub '${AWS::StackName}-GuardrailName'
+
+  GuardrailId:
+    Description: 'Guardrail ID for reference'
+    Value: !GetAtt ABTestingGuardrail.GuardrailId
+    Export:
+      Name: !Sub '${AWS::StackName}-GuardrailId'

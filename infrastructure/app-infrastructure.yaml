@@ -1,0 +1,1321 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: 'Complete A/B Testing Engine Infrastructure - Backend (VPC, ALB, ECS) and Frontend (S3, CloudFront with VPC Origins)'
+
+################################################################################
+#                                 PARAMETERS                                    #
+################################################################################
+
+Parameters:
+  Environment:
+    Type: String
+    Default: 'dev'
+    AllowedValues: ['dev', 'staging', 'prod']
+    Description: 'Environment name for resource naming'
+
+  CidrBlock:
+    Type: String
+    Description: VPC CIDR Block
+    Default: 10.0.0.0/16
+
+  DataStackName:
+    Type: String
+    Default: 'ab-testing-data'
+    Description: 'Name of the CloudFormation stack that contains DynamoDB tables, S3 buckets, and ECR repository'
+
+  BedrockGuardrailId:
+    Type: String
+    Default: ''
+    Description: 'Bedrock Guardrail ID (optional) - leave empty to disable guardrails'
+
+################################################################################
+#                                  MAPPINGS                                     #
+################################################################################
+
+Mappings:
+  CidrMappings:
+    private-subnet-1:
+      CIDR: 10.0.1.0/24
+    private-subnet-2:
+      CIDR: 10.0.3.0/24
+
+################################################################################
+#                                 CONDITIONS                                    #
+################################################################################
+
+Conditions:
+  IsProd: !Equals [!Ref Environment, 'prod']
+
+################################################################################
+#                                                                               #
+#                          BACKEND INFRASTRUCTURE                               #
+#                                                                               #
+################################################################################
+
+Resources:
+  ############################################################################
+  #                            VPC & NETWORKING                              #
+  ############################################################################
+
+  VPC:
+    Type: AWS::EC2::VPC
+    Properties:
+      CidrBlock: !Ref CidrBlock
+      EnableDnsSupport: true
+      EnableDnsHostnames: true
+      Tags:
+        - Key: Name
+          Value: !Sub '${AWS::StackName}-${Environment}-vpc'
+        - Key: Environment
+          Value: !Ref Environment
+
+  # VPC Flow Logs for network traffic monitoring and security analysis
+  VPCFlowLogGroup:
+    Type: AWS::Logs::LogGroup
+    DependsOn: KMSKey
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
+    Properties:
+      LogGroupName: !Sub '/aws/vpc/flowlogs/${AWS::StackName}-${Environment}'
+      RetentionInDays: 14
+      KmsKeyId: !GetAtt KMSKey.Arn
+
+  # VPCFlowLogRole - VPC Flow Logs IAM Role
+  #
+  # WILDCARD USAGE EXPLANATION:
+  # * The trailing wildcard (*) is required to allow the VPC Flow Logs service to dynamically create and write
+  #   to multiple log streams within the specified log group. VPC Flow Logs automatically generates log stream names
+  #   with timestamps and other identifiers that cannot be predicted at deployment time. The wildcard ensures the
+  #   service can create new log streams as needed while maintaining least-privilege access by limiting scope to
+  #   the specific log group pattern.
+  #   (https://docs.aws.amazon.com/vpc/latest/userguide/flow-logs-iam-role.html)
+  VPCFlowLogRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: vpc-flow-logs.amazonaws.com
+            Action: 'sts:AssumeRole'
+      Policies:
+        - PolicyName: VPCFlowLogDeliveryRolePolicy
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - 'logs:CreateLogStream'
+                  - 'logs:PutLogEvents'
+                  - 'logs:DescribeLogGroups'
+                  - 'logs:DescribeLogStreams'
+                # WILDCARD EXPLANATION: * allows VPC Flow Logs to dynamically create and write to multiple log streams
+                Resource: !Sub 'arn:aws:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/vpc/flowlogs/${AWS::StackName}-${Environment}*'
+      Tags:
+        - Key: Environment
+          Value: !Ref Environment
+
+  VPCFlowLog:
+    Type: AWS::EC2::FlowLog
+    Properties:
+      ResourceType: VPC
+      ResourceId: !Ref VPC
+      TrafficType: ALL
+      LogDestinationType: cloud-watch-logs
+      LogGroupName: !Ref VPCFlowLogGroup
+      DeliverLogsPermissionArn: !GetAtt VPCFlowLogRole.Arn
+      LogFormat: '${version} ${account-id} ${interface-id} ${srcaddr} ${dstaddr} ${srcport} ${dstport} ${protocol} ${packets} ${bytes} ${start} ${end} ${action} ${log-status}'
+      MaxAggregationInterval: 60
+      Tags:
+        - Key: Name
+          Value: !Sub '${AWS::StackName}-${Environment}-vpc-flow-log'
+        - Key: Environment
+          Value: !Ref Environment
+
+  # Note: Internet Gateway removed since we're using fully private architecture
+  # with VPC endpoints for AWS service communication and CloudFront VPC Origins for external access
+
+  # Private Subnets (for ECS tasks and internal ALB)
+  PrivateSubnet1:
+    Type: AWS::EC2::Subnet
+    Properties:
+      MapPublicIpOnLaunch: false
+      AvailabilityZone:
+        Fn::Select:
+          - 0
+          - Fn::GetAZs:
+              Ref: AWS::Region
+      VpcId: !Ref VPC
+      CidrBlock: !FindInMap [CidrMappings, private-subnet-1, CIDR]
+      Tags:
+        - Key: Name
+          Value: !Sub '${AWS::StackName}-${Environment}-private-subnet-1'
+
+  PrivateSubnet2:
+    Type: AWS::EC2::Subnet
+    Properties:
+      MapPublicIpOnLaunch: false
+      AvailabilityZone:
+        Fn::Select:
+          - 1
+          - Fn::GetAZs:
+              Ref: AWS::Region
+      VpcId: !Ref VPC
+      CidrBlock: !FindInMap [CidrMappings, private-subnet-2, CIDR]
+      Tags:
+        - Key: Name
+          Value: !Sub '${AWS::StackName}-${Environment}-private-subnet-2'
+
+  PrivateRouteTable:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref VPC
+      Tags:
+        - Key: Name
+          Value: !Sub '${AWS::StackName}-${Environment}-private-rt'
+
+  PrivateSubnet1RouteTableAssociation:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref PrivateSubnet1
+      RouteTableId: !Ref PrivateRouteTable
+
+  PrivateSubnet2RouteTableAssociation:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref PrivateSubnet2
+      RouteTableId: !Ref PrivateRouteTable
+
+  ############################################################################
+  #                          SECURITY GROUPS                                 #
+  ############################################################################
+
+  # ECS Fargate Security Group
+  ECSFargateSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Security group for ECS Fargate tasks - allows communication between containers and ALB access on port 8000
+      VpcId: !Ref VPC
+      Tags:
+        - Key: Name
+          Value: !Sub '${AWS::StackName}-${Environment}-ecs-fargate-sg'
+        - Key: Environment
+          Value: !Ref Environment
+        - Key: Service
+          Value: ab-testing-engine
+        - Key: Component
+          Value: ecs-security
+
+  ECSFargateSecurityGroupIngressTCP:
+    Type: AWS::EC2::SecurityGroupIngress
+    Properties:
+      Description: Allow ECS Fargate tasks to communicate with each other on port 8000
+      GroupId: !Ref ECSFargateSecurityGroup
+      IpProtocol: tcp
+      FromPort: 8000
+      ToPort: 8000
+      SourceSecurityGroupId: !Ref ECSFargateSecurityGroup
+      SourceSecurityGroupOwnerId: !Ref AWS::AccountId
+
+  ECSFargateSecurityGroupIngressALB:
+    Type: AWS::EC2::SecurityGroupIngress
+    Properties:
+      Description: Allow Application Load Balancer to reach ECS Fargate containers on port 8000 for A/B testing API traffic
+      IpProtocol: tcp
+      FromPort: 8000
+      ToPort: 8000
+      SourceSecurityGroupId: !Ref ALBSecurityGroup
+      GroupId: !Ref ECSFargateSecurityGroup
+
+  ECSFargateSecurityGroupEgressHTTPS:
+    Type: AWS::EC2::SecurityGroupEgress
+    Properties:
+      Description: Allow all HTTPS outbound traffic from ECS Fargate tasks for VPC endpoints (ECR, S3, Bedrock, Logs)
+      GroupId: !Ref ECSFargateSecurityGroup
+      IpProtocol: tcp
+      FromPort: 443
+      ToPort: 443
+      CidrIp: 0.0.0.0/0
+
+  ECSFargateSecurityGroupEgressDNS:
+    Type: AWS::EC2::SecurityGroupEgress
+    Properties:
+      Description: Allow DNS queries from ECS Fargate tasks within VPC
+      GroupId: !Ref ECSFargateSecurityGroup
+      IpProtocol: udp
+      FromPort: 53
+      ToPort: 53
+      CidrIp: !Ref CidrBlock
+
+  # ALB Security Group (Private - VPC CIDR only)
+  ALBSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Application Load Balancer security group - allows HTTP traffic from VPC CIDR only for CloudFront VPC Origins access
+      VpcId: !Ref VPC
+      Tags:
+        - Key: Name
+          Value: !Sub '${AWS::StackName}-${Environment}-alb-sg'
+        - Key: Environment
+          Value: !Ref Environment
+        - Key: Service
+          Value: ab-testing-engine
+        - Key: Component
+          Value: alb-security
+
+  ALBSecurityGroupIngressHTTP:
+    Type: AWS::EC2::SecurityGroupIngress
+    Properties:
+      Description: Allow HTTP traffic on port 80 from VPC CIDR (CloudFront VPC Origins ENIs)
+      IpProtocol: tcp
+      FromPort: 80
+      ToPort: 80
+      CidrIp: !Ref CidrBlock
+      GroupId: !Ref ALBSecurityGroup
+
+  ALBSecurityGroupIngressFromCloudFrontManagedSG:
+    Type: AWS::EC2::SecurityGroupIngress
+    Properties:
+      Description: Allow HTTP traffic from CloudFront managed prefix list for VPC Origins
+      IpProtocol: tcp
+      FromPort: 80
+      ToPort: 80
+      SourcePrefixListId: pl-3b927c52
+      GroupId: !Ref ALBSecurityGroup
+
+  ALBSecurityGroupEgress:
+    Type: AWS::EC2::SecurityGroupEgress
+    Properties:
+      Description: Allow outbound traffic to ECS Fargate tasks on port 8000
+      GroupId: !Ref ALBSecurityGroup
+      IpProtocol: tcp
+      FromPort: 8000
+      ToPort: 8000
+      DestinationSecurityGroupId: !Ref ECSFargateSecurityGroup
+
+  # VPC Endpoints Security Group
+  VPCEndpointSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Security group for VPC endpoints - allows HTTPS traffic from ECS tasks to AWS services (DynamoDB, S3, Bedrock)
+      VpcId: !Ref VPC
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 443
+          ToPort: 443
+          SourceSecurityGroupId: !Ref ECSFargateSecurityGroup
+          Description: Allow HTTPS traffic from ECS Fargate tasks to VPC endpoints
+      SecurityGroupEgress:
+        - IpProtocol: tcp
+          FromPort: 443
+          ToPort: 443
+          CidrIp: !Ref CidrBlock
+          Description: Allow HTTPS responses back to VPC CIDR
+      Tags:
+        - Key: Name
+          Value: !Sub '${AWS::StackName}-${Environment}-vpc-endpoint-sg'
+        - Key: Environment
+          Value: !Ref Environment
+        - Key: Service
+          Value: ab-testing-engine
+        - Key: Component
+          Value: vpc-endpoint-security
+
+  ############################################################################
+  #                           VPC ENDPOINTS                                  #
+  ############################################################################
+
+  DynamoDBVPCEndpoint:
+    Type: AWS::EC2::VPCEndpoint
+    Properties:
+      VpcId: !Ref VPC
+      ServiceName: !Sub 'com.amazonaws.${AWS::Region}.dynamodb'
+      VpcEndpointType: Gateway
+      RouteTableIds:
+        - !Ref PrivateRouteTable
+
+  S3VPCEndpoint:
+    Type: AWS::EC2::VPCEndpoint
+    Properties:
+      VpcId: !Ref VPC
+      ServiceName: !Sub 'com.amazonaws.${AWS::Region}.s3'
+      VpcEndpointType: Gateway
+      RouteTableIds:
+        - !Ref PrivateRouteTable
+
+  BedrockVPCEndpoint:
+    Type: AWS::EC2::VPCEndpoint
+    Properties:
+      VpcId: !Ref VPC
+      ServiceName: !Sub 'com.amazonaws.${AWS::Region}.bedrock-runtime'
+      VpcEndpointType: Interface
+      SubnetIds:
+        - !Ref PrivateSubnet1
+        - !Ref PrivateSubnet2
+      SecurityGroupIds:
+        - !Ref VPCEndpointSecurityGroup
+      PrivateDnsEnabled: true
+
+  ECRApiVPCEndpoint:
+    Type: AWS::EC2::VPCEndpoint
+    Properties:
+      VpcId: !Ref VPC
+      ServiceName: !Sub 'com.amazonaws.${AWS::Region}.ecr.api'
+      VpcEndpointType: Interface
+      SubnetIds:
+        - !Ref PrivateSubnet1
+        - !Ref PrivateSubnet2
+      SecurityGroupIds:
+        - !Ref VPCEndpointSecurityGroup
+      PrivateDnsEnabled: true
+      Tags:
+        - Key: Name
+          Value: !Sub '${AWS::StackName}-${Environment}-ecr-api-endpoint'
+        - Key: Environment
+          Value: !Ref Environment
+
+  ECRDkrVPCEndpoint:
+    Type: AWS::EC2::VPCEndpoint
+    Properties:
+      VpcId: !Ref VPC
+      ServiceName: !Sub 'com.amazonaws.${AWS::Region}.ecr.dkr'
+      VpcEndpointType: Interface
+      SubnetIds:
+        - !Ref PrivateSubnet1
+        - !Ref PrivateSubnet2
+      SecurityGroupIds:
+        - !Ref VPCEndpointSecurityGroup
+      PrivateDnsEnabled: true
+      Tags:
+        - Key: Name
+          Value: !Sub '${AWS::StackName}-${Environment}-ecr-dkr-endpoint'
+        - Key: Environment
+          Value: !Ref Environment
+
+  LogsVPCEndpoint:
+    Type: AWS::EC2::VPCEndpoint
+    Properties:
+      VpcId: !Ref VPC
+      ServiceName: !Sub 'com.amazonaws.${AWS::Region}.logs'
+      VpcEndpointType: Interface
+      SubnetIds:
+        - !Ref PrivateSubnet1
+        - !Ref PrivateSubnet2
+      SecurityGroupIds:
+        - !Ref VPCEndpointSecurityGroup
+      PrivateDnsEnabled: true
+      Tags:
+        - Key: Name
+          Value: !Sub '${AWS::StackName}-${Environment}-logs-endpoint'
+        - Key: Environment
+          Value: !Ref Environment
+
+  MonitoringVPCEndpoint:
+    Type: AWS::EC2::VPCEndpoint
+    Properties:
+      VpcId: !Ref VPC
+      ServiceName: !Sub 'com.amazonaws.${AWS::Region}.monitoring'
+      VpcEndpointType: Interface
+      SubnetIds:
+        - !Ref PrivateSubnet1
+        - !Ref PrivateSubnet2
+      SecurityGroupIds:
+        - !Ref VPCEndpointSecurityGroup
+      PrivateDnsEnabled: true
+      Tags:
+        - Key: Name
+          Value: !Sub '${AWS::StackName}-${Environment}-monitoring-endpoint'
+        - Key: Environment
+          Value: !Ref Environment
+
+  ############################################################################
+  #                         ENCRYPTION (KMS)                                 #
+  ############################################################################
+
+  KMSKey:
+    Type: AWS::KMS::Key
+    Properties:
+      EnableKeyRotation: true
+      Description: !Sub 'KMS key for ${AWS::StackName}-${Environment} encryption'
+      KeyPolicy:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: Enable IAM User Permissions
+            Effect: Allow
+            Principal:
+              AWS: !Sub 'arn:aws:iam::${AWS::AccountId}:root'
+            Action:
+              - 'kms:Create*'
+              - 'kms:Describe*'
+              - 'kms:Enable*'
+              - 'kms:List*'
+              - 'kms:Put*'
+              - 'kms:Update*'
+              - 'kms:Revoke*'
+              - 'kms:Disable*'
+              - 'kms:Get*'
+              - 'kms:Delete*'
+              - 'kms:ScheduleKeyDeletion'
+              - 'kms:CancelKeyDeletion'
+              - 'kms:GenerateDataKey'
+              - 'kms:Decrypt'
+              - 'kms:Encrypt'
+              - 'kms:ReEncrypt*'
+              - 'kms:CreateGrant'
+              - 'kms:TagResource'
+              - 'kms:UntagResource'
+            Resource: '*'
+          - Sid: Allow CloudWatch Logs
+            Effect: Allow
+            Principal:
+              Service: !Sub 'logs.${AWS::Region}.amazonaws.com'
+            Action:
+              - 'kms:Encrypt'
+              - 'kms:Decrypt'
+              - 'kms:ReEncrypt*'
+              - 'kms:GenerateDataKey*'
+              - 'kms:CreateGrant'
+              - 'kms:DescribeKey'
+            Resource: '*'
+            Condition:
+              ArnLike:
+                'kms:EncryptionContext:aws:logs:arn': !Sub 'arn:aws:logs:${AWS::Region}:${AWS::AccountId}:log-group:/ecs/${AWS::StackName}-${Environment}*'
+          - Sid: Allow VPC Flow Logs
+            Effect: Allow
+            Principal:
+              Service: logs.amazonaws.com
+            Action:
+              - 'kms:Encrypt'
+              - 'kms:Decrypt'
+              - 'kms:ReEncrypt*'
+              - 'kms:GenerateDataKey*'
+              - 'kms:CreateGrant'
+              - 'kms:DescribeKey'
+            Resource: '*'
+            Condition:
+              ArnLike:
+                'kms:EncryptionContext:aws:logs:arn': !Sub 'arn:aws:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/vpc/flowlogs/${AWS::StackName}-${Environment}*'
+      Tags:
+        - Key: Environment
+          Value: !Ref Environment
+
+  KMSKeyAlias:
+    Type: AWS::KMS::Alias
+    Properties:
+      AliasName: !Sub 'alias/${AWS::StackName}-${Environment}'
+      TargetKeyId: !Ref KMSKey
+
+  ############################################################################
+  #                    APPLICATION LOAD BALANCER (PRIVATE)                   #
+  ############################################################################
+
+  ApplicationLoadBalancer:
+    Type: AWS::ElasticLoadBalancingV2::LoadBalancer
+    Properties:
+      Scheme: internal
+      Type: application
+      Subnets:
+        - !Ref PrivateSubnet1
+        - !Ref PrivateSubnet2
+      SecurityGroups:
+        - !Ref ALBSecurityGroup
+      LoadBalancerAttributes:
+        - Key: routing.http.drop_invalid_header_fields.enabled
+          Value: 'false'
+        - Key: deletion_protection.enabled
+          Value: 'false'
+        - Key: access_logs.s3.enabled
+          Value: 'true'
+        - Key: access_logs.s3.bucket
+          Value: !ImportValue
+            Fn::Sub: '${DataStackName}-logging-bucket'
+        - Key: access_logs.s3.prefix
+          Value: 'alb-logs'
+      Tags:
+        - Key: Name
+          Value: !Sub '${AWS::StackName}-${Environment}-private-alb'
+        - Key: Environment
+          Value: !Ref Environment
+
+  TargetGroup:
+    Type: AWS::ElasticLoadBalancingV2::TargetGroup
+    Properties:
+      Name: !Sub '${AWS::StackName}-${Environment}-tg'
+      Port: 8000
+      Protocol: HTTP
+      VpcId: !Ref VPC
+      TargetType: ip
+      HealthCheckPath: /health
+      HealthCheckProtocol: HTTP
+      HealthCheckIntervalSeconds: 30
+      HealthCheckTimeoutSeconds: 10
+      HealthyThresholdCount: 5
+      UnhealthyThresholdCount: 2
+      Matcher:
+        HttpCode: '200'
+      TargetGroupAttributes:
+        - Key: deregistration_delay.timeout_seconds
+          Value: '300'
+      Tags:
+        - Key: Environment
+          Value: !Ref Environment
+
+  ALBListener:
+    Type: AWS::ElasticLoadBalancingV2::Listener
+    Properties:
+      DefaultActions:
+        - Type: forward
+          ForwardConfig:
+            TargetGroups:
+              - TargetGroupArn: !Ref TargetGroup
+                Weight: 1
+      LoadBalancerArn: !Ref ApplicationLoadBalancer
+      Port: 80
+      Protocol: HTTP
+
+  ############################################################################
+  #                         ECS CLUSTER & SERVICE                            #
+  ############################################################################
+
+  ECSCluster:
+    Type: AWS::ECS::Cluster
+    Properties:
+      ClusterName: !Sub '${AWS::StackName}-${Environment}'
+      ClusterSettings:
+        - Name: containerInsights
+          Value: enabled
+      Configuration:
+        ManagedStorageConfiguration:
+          KmsKeyId: !Ref KMSKey
+      CapacityProviders:
+        - FARGATE
+        - FARGATE_SPOT
+      DefaultCapacityProviderStrategy:
+        - CapacityProvider: FARGATE
+          Weight: 4
+          Base: 1
+        - CapacityProvider: FARGATE_SPOT
+          Weight: 1
+          Base: 0
+      Tags:
+        - Key: Environment
+          Value: !Ref Environment
+
+  # TaskRole - ECS Task IAM Role
+
+  # WILDCARD USAGE EXPLANATION:
+  # * The wildcard ("*") in the cloudwatch:PutMetricData statement is mandatory because the API doesn't support
+  #   resource-level restrictions. To maintain least-privilege access, a condition has been applied limiting
+  #   metric publishing to only the ABTesting and ABTesting/Events namespaces.
+  #   (https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazoncloudwatch.html?utm_source=chatgpt.com#:~:text=cloudwatch%3AAlarmActions-,PutMetricData,-Grants%20permission%20to)
+  # * S3 actions like GetObject, PutObject, and DeleteObject operate on objects, not buckets.
+  #   The /* suffix is necessary to reference all objects within the specified bucket.
+  # * Secondary indexes (Global or Local Secondary Indexes) in DynamoDB do not have fixed ARNs.
+  #   AWS requires you to use table/TableName/index/* syntax to grant permissions to all indexes of that table.
+  #   (https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/iam-policy-specific-table-indexes.html)
+  TaskRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Statement:
+          - Action: 'sts:AssumeRole'
+            Effect: Allow
+            Principal:
+              Service: ecs-tasks.amazonaws.com
+      Policies:
+        - PolicyName: TaskRolePolicy
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - 'dynamodb:GetItem'
+                  - 'dynamodb:PutItem'
+                  - 'dynamodb:UpdateItem'
+                  - 'dynamodb:Query'
+                  - 'dynamodb:Scan'
+                  - 'dynamodb:BatchWriteItem'
+                Resource:
+                  - !Sub
+                    - 'arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${ExperimentsTable}'
+                    - ExperimentsTable: !ImportValue
+                        Fn::Sub: '${DataStackName}-experiments-table'
+                  # WILDCARD EXPLANATION: /index/* required for DynamoDB secondary indexes (GSI/LSI) without fixed ARNs
+                  - !Sub
+                    - 'arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${ExperimentsTable}/index/*'
+                    - ExperimentsTable: !ImportValue
+                        Fn::Sub: '${DataStackName}-experiments-table'
+                  - !Sub
+                    - 'arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${PersonalizationTable}'
+                    - PersonalizationTable: !ImportValue
+                        Fn::Sub: '${DataStackName}-personalization-table'
+                  # WILDCARD EXPLANATION: /index/* required for DynamoDB secondary indexes (GSI/LSI) without fixed ARNs
+                  - !Sub
+                    - 'arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${PersonalizationTable}/index/*'
+                    - PersonalizationTable: !ImportValue
+                        Fn::Sub: '${DataStackName}-personalization-table'
+                  - !Sub
+                    - 'arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${EventsTable}'
+                    - EventsTable: !ImportValue
+                        Fn::Sub: '${DataStackName}-events-table'
+                  # WILDCARD EXPLANATION: /index/* required for DynamoDB secondary indexes (GSI/LSI) without fixed ARNs
+                  - !Sub
+                    - 'arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${EventsTable}/index/*'
+                    - EventsTable: !ImportValue
+                        Fn::Sub: '${DataStackName}-events-table'
+                  - !Sub
+                    - 'arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${AssignmentsTable}'
+                    - AssignmentsTable: !ImportValue
+                        Fn::Sub: '${DataStackName}-assignments-table'
+                  # WILDCARD EXPLANATION: /index/* required for DynamoDB secondary indexes (GSI/LSI) without fixed ARNs
+                  - !Sub
+                    - 'arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${AssignmentsTable}/index/*'
+                    - AssignmentsTable: !ImportValue
+                        Fn::Sub: '${DataStackName}-assignments-table'
+                  - !Sub
+                    - 'arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${BatchJobsTable}'
+                    - BatchJobsTable: !ImportValue
+                        Fn::Sub: '${DataStackName}-batch-jobs-table'
+                  # WILDCARD EXPLANATION: /index/* required for DynamoDB secondary indexes (GSI/LSI) without fixed ARNs
+                  - !Sub
+                    - 'arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${BatchJobsTable}/index/*'
+                    - BatchJobsTable: !ImportValue
+                        Fn::Sub: '${DataStackName}-batch-jobs-table'
+                Condition:
+                  StringEquals:
+                    'aws:RequestedRegion': !Ref AWS::Region
+              - Effect: Allow
+                Action:
+                  - 'kms:Decrypt'
+                  - 'kms:DescribeKey'
+                  - 'kms:Encrypt'
+                  - 'kms:GenerateDataKey'
+                  - 'kms:CreateGrant'
+                Resource:
+                  - !ImportValue
+                    Fn::Sub: '${DataStackName}-dynamodb-kms-key'
+                  - !GetAtt KMSKey.Arn
+                Condition:
+                  StringEquals:
+                    'kms:ViaService':
+                      - !Sub 'dynamodb.${AWS::Region}.amazonaws.com'
+                      - !Sub 's3.${AWS::Region}.amazonaws.com'
+              - Effect: Allow
+                Action:
+                  - 'bedrock:InvokeModel'
+                  - 'bedrock:InvokeModelWithResponseStream'
+                Resource:
+                  - !Sub 'arn:aws:bedrock:us-east-1:${AWS::AccountId}:inference-profile/us.anthropic.claude-sonnet-4-20250514-v1:0'
+                  - !Sub 'arn:aws:bedrock:us-east-1::foundation-model/anthropic.claude-sonnet-4-20250514-v1:0'
+                  - !Sub 'arn:aws:bedrock:us-east-2::foundation-model/anthropic.claude-sonnet-4-20250514-v1:0'
+                  - !Sub 'arn:aws:bedrock:us-west-1::foundation-model/anthropic.claude-sonnet-4-20250514-v1:0'
+                  - !Sub 'arn:aws:bedrock:us-west-2::foundation-model/anthropic.claude-sonnet-4-20250514-v1:0'
+              - Effect: Allow
+                Action:
+                  - 's3:PutObject'
+                  - 's3:GetObject'
+                # WILDCARD EXPLANATION: /* suffix necessary for S3 object-level operations within the specified bucket
+                Resource:
+                  - !Sub
+                    - 'arn:aws:s3:::${EventLogsBucket}/*'
+                    - EventLogsBucket: !ImportValue
+                        Fn::Sub: '${DataStackName}-event-logs-bucket'
+                Condition:
+                  StringEquals:
+                    'aws:RequestedRegion': !Ref AWS::Region
+              - Effect: Allow
+                Action:
+                  - 'cloudwatch:PutMetricData'
+                # WILDCARD EXPLANATION: * mandatory as CloudWatch PutMetricData API doesn't support resource-level restrictions
+                # Least privilege maintained through namespace condition limiting to ABTesting and ABTesting/Events only
+                Resource: '*'
+                Condition:
+                  StringEquals:
+                    'cloudwatch:namespace':
+                      - 'ABTesting'
+                      - 'ABTesting/Events'
+              - Effect: Allow
+                Action:
+                  - 'logs:CreateLogStream'
+                  - 'logs:PutLogEvents'
+                Resource: !GetAtt LogGroup.Arn
+
+  # TaskExecutionRole - ECS Task Execution IAM Role
+
+  # WILDCARD USAGE EXPLANATION:
+  # * ecr:GetAuthorizationToken does not support resource-level permissions — it can only use "Resource": "*"
+  #   (https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazonelasticcontainerregistry.html#:~:text=GetAuthorizationToken)
+  # * The trailing wildcard (*) is required because ECS dynamically generates CloudWatch log stream names during task execution.
+  #   The pattern limits access strictly to the /ecs/${StackName}-${Environment} log groups and their associated streams,
+  #   ensuring least privilege while maintaining operational functionality.
+  TaskExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Statement:
+          - Action: 'sts:AssumeRole'
+            Effect: Allow
+            Principal:
+              Service: ecs-tasks.amazonaws.com
+      Policies:
+        - PolicyName: TaskExecutionRolePolicy
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - 'ecr:GetAuthorizationToken'
+                # WILDCARD EXPLANATION: ECR GetAuthorizationToken does not support resource-level permissions
+                Resource: '*'
+              - Effect: Allow
+                Action:
+                  - 'ecr:BatchCheckLayerAvailability'
+                  - 'ecr:GetDownloadUrlForLayer'
+                  - 'ecr:BatchGetImage'
+                Resource:
+                  - !Sub
+                    - 'arn:aws:ecr:${AWS::Region}:${AWS::AccountId}:repository/${ECRRepo}'
+                    - ECRRepo: !ImportValue
+                        Fn::Sub: '${DataStackName}-ecr-repository'
+              - Effect: Allow
+                Action:
+                  - 'ssm:GetParameter'
+                  - 'ssm:GetParameters'
+                  - 'ssm:PutParameter'
+                Resource:
+                  - !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/ab-testing/${Environment}/current-image-tag'
+                  - !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/ab-testing/${Environment}/previous-image-tag'
+              - Effect: Allow
+                Action:
+                  - 'kms:Decrypt'
+                  - 'kms:DescribeKey'
+                Resource: !GetAtt KMSKey.Arn
+              - Effect: Allow
+                Action:
+                  - 'logs:CreateLogStream'
+                  - 'logs:PutLogEvents'
+                # WILDCARD EXPLANATION: * required for ECS dynamically generated CloudWatch log stream names
+                Resource: !Sub 'arn:aws:logs:${AWS::Region}:${AWS::AccountId}:log-group:/ecs/${AWS::StackName}-${Environment}*'
+
+  LogGroup:
+    Type: AWS::Logs::LogGroup
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
+    Properties:
+      LogGroupName: !Sub '/ecs/${AWS::StackName}-${Environment}'
+      RetentionInDays: 7
+      KmsKeyId: !GetAtt KMSKey.Arn
+
+  TaskDefinition:
+    Type: AWS::ECS::TaskDefinition
+    Properties:
+      Family: !Sub '${AWS::StackName}-${Environment}'
+      TaskRoleArn: !GetAtt TaskRole.Arn
+      ExecutionRoleArn: !GetAtt TaskExecutionRole.Arn
+      NetworkMode: awsvpc
+      RequiresCompatibilities:
+        - FARGATE
+      Cpu: 512
+      Memory: 1024
+      ContainerDefinitions:
+        - Name: !Sub '${AWS::StackName}-${Environment}'
+          Image: !Sub
+            - '${ECRRepoUri}:latest'
+            - ECRRepoUri: !ImportValue
+                Fn::Sub: '${DataStackName}-ecr-repository-uri'
+          PortMappings:
+            - ContainerPort: 8000
+              HostPort: 8000
+              Protocol: tcp
+          Privileged: false
+          Environment:
+            - Name: EXPERIMENTS_TABLE
+              Value: !ImportValue
+                Fn::Sub: '${DataStackName}-experiments-table'
+            - Name: PERSONALIZATION_TABLE
+              Value: !ImportValue
+                Fn::Sub: '${DataStackName}-personalization-table'
+            - Name: EVENTS_TABLE
+              Value: !ImportValue
+                Fn::Sub: '${DataStackName}-events-table'
+            - Name: ASSIGNMENTS_TABLE
+              Value: !ImportValue
+                Fn::Sub: '${DataStackName}-assignments-table'
+            - Name: BATCH_JOBS_TABLE
+              Value: !ImportValue
+                Fn::Sub: '${DataStackName}-batch-jobs-table'
+            - Name: EVENT_LOGS_BUCKET
+              Value: !ImportValue
+                Fn::Sub: '${DataStackName}-event-logs-bucket'
+            - Name: BEDROCK_REGION
+              Value: us-east-1
+            - Name: BEDROCK_MODEL_ID
+              Value: arn:aws:bedrock:us-east-1:975050325018:inference-profile/us.anthropic.claude-sonnet-4-20250514-v1:0
+            - Name: ENVIRONMENT
+              Value: !Ref Environment
+            - Name: LOG_LEVEL
+              Value: INFO
+            - Name: AWS_DEFAULT_REGION
+              Value: !Ref AWS::Region
+            - Name: BEDROCK_GUARDRAIL_ID
+              Value: !Ref BedrockGuardrailId
+            - Name: BEDROCK_GUARDRAIL_VERSION
+              Value: 'DRAFT'
+          LogConfiguration:
+            LogDriver: awslogs
+            Options:
+              awslogs-group: !Ref LogGroup
+              awslogs-region: !Ref AWS::Region
+              awslogs-stream-prefix: !Sub '${AWS::StackName}-${Environment}'
+
+  ECSService:
+    Type: AWS::ECS::Service
+    DependsOn: ALBListener
+    Properties:
+      ServiceName: !Sub '${AWS::StackName}-${Environment}-service'
+      TaskDefinition: !Ref TaskDefinition
+      Cluster: !Ref ECSCluster
+      LaunchType: FARGATE
+      DesiredCount: !If [IsProd, 2, 1]
+      DeploymentController:
+        Type: ECS
+      NetworkConfiguration:
+        AwsvpcConfiguration:
+          SecurityGroups:
+            - !Ref ECSFargateSecurityGroup
+          Subnets:
+            - !Ref PrivateSubnet1
+            - !Ref PrivateSubnet2
+      LoadBalancers:
+        - ContainerName: !Sub '${AWS::StackName}-${Environment}'
+          ContainerPort: 8000
+          TargetGroupArn: !Ref TargetGroup
+      HealthCheckGracePeriodSeconds: 60
+      Tags:
+        - Key: Environment
+          Value: !Ref Environment
+
+  ############################################################################
+  #                          AUTO SCALING                                    #
+  ############################################################################
+
+  ServiceScalingTarget:
+    Type: AWS::ApplicationAutoScaling::ScalableTarget
+    DependsOn: ECSService
+    Properties:
+      MaxCapacity: 4
+      MinCapacity: 1
+      ResourceId: !Sub 'service/${ECSCluster}/${AWS::StackName}-${Environment}-service'
+      RoleARN: !GetAtt AutoScalingRole.Arn
+      ScalableDimension: ecs:service:DesiredCount
+      ServiceNamespace: ecs
+
+  ServiceScalingPolicy:
+    Type: AWS::ApplicationAutoScaling::ScalingPolicy
+    Properties:
+      PolicyName: AverageCPUUtilizationPolicy
+      PolicyType: TargetTrackingScaling
+      ScalingTargetId: !Ref ServiceScalingTarget
+      TargetTrackingScalingPolicyConfiguration:
+        TargetValue: 80.0
+        ScaleInCooldown: 60
+        ScaleOutCooldown: 60
+        PredefinedMetricSpecification:
+          PredefinedMetricType: ECSServiceAverageCPUUtilization
+
+  # AutoScalingRole - ECS Service Auto Scaling IAM Role
+
+  # WILDCARD USAGE EXPLANATION:
+  # * Targets all services within a cluster which is required for update and describe of services
+  #   (https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazonelasticcontainerservice.html#:~:text=ecs%3Acluster-,UpdateService,-Grants%20permission%20to)
+  # * The wildcard * in the CloudWatch alarm ARN (arn:aws:cloudwatch:${AWS::Region}:${AWS::AccountId}:alarm:*)
+  #   is required because ECS Service Auto Scaling dynamically creates CloudWatch alarms with unpredictable names.
+  #   The scope of this permission is limited to CloudWatch alarms within the same AWS account and region,
+  #   ensuring least-privilege access while maintaining operational functionality.
+  #   (https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazoncloudwatch.html#:~:text=aws%3ATagKeys-,DeleteAlarms,-Grants%20permission%20to)
+  AutoScalingRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: ecs.application-autoscaling.amazonaws.com
+            Action: 'sts:AssumeRole'
+      Policies:
+        - PolicyName: AutoScalingPolicy
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - 'logs:CreateLogStream'
+                  - 'logs:PutLogEvents'
+                Resource: !GetAtt LogGroup.Arn
+              - Effect: Allow
+                Action:
+                  - ecs:DescribeServices
+                  - ecs:UpdateService
+                # WILDCARD EXPLANATION: /* targets all services within the cluster as required by ECS UpdateService permission
+                Resource: !Sub 'arn:aws:ecs:${AWS::Region}:${AWS::AccountId}:service/${ECSCluster}/*'
+              - Effect: Allow
+                Action:
+                  - cloudwatch:PutMetricAlarm
+                  - cloudwatch:DeleteAlarms
+                  - cloudwatch:DescribeAlarms
+                # WILDCARD EXPLANATION: * required for dynamically created CloudWatch alarms by ECS Service Auto Scaling
+                Resource: !Sub 'arn:aws:cloudwatch:${AWS::Region}:${AWS::AccountId}:alarm:*'
+
+  ################################################################################
+  #                                                                               #
+  #                         FRONTEND INFRASTRUCTURE                               #
+  #                                                                               #
+  ################################################################################
+
+  ############################################################################
+  #                      S3 BUCKETS (FRONTEND & LOGS)                        #
+  ############################################################################
+
+  # Frontend Static Content Bucket (uses shared logging bucket from dynamodb-tables stack)
+  FrontendS3Bucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Sub '${AWS::StackName}-${Environment}-frontend-${AWS::Region}-${AWS::AccountId}'
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      LoggingConfiguration:
+        DestinationBucketName: !ImportValue
+          Fn::Sub: '${DataStackName}-logging-bucket'
+        LogFilePrefix: frontend-s3-access-logs/
+      VersioningConfiguration:
+        Status: Enabled
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      Tags:
+        - Key: Environment
+          Value: !Ref Environment
+        - Key: Service
+          Value: ab-testing-engine
+        - Key: Component
+          Value: frontend
+
+  # S3 Bucket Policy for Frontend
+  FrontendBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    DependsOn: FrontendS3Bucket
+    Properties:
+      PolicyDocument:
+        Id: FrontendBucketPolicy
+        Version: 2012-10-17
+        Statement:
+          - Sid: PolicyForCloudFrontPrivateContent
+            Effect: Allow
+            Resource: !Sub '${FrontendS3Bucket.Arn}/*'
+            Principal:
+              Service: cloudfront.amazonaws.com
+            Condition:
+              StringEquals:
+                'AWS:SourceArn': !Sub 'arn:aws:cloudfront::${AWS::AccountId}:distribution/${CloudFrontDistribution}'
+            Action: 's3:GetObject*'
+          - Sid: DenyInsecureTransport
+            Effect: Deny
+            Principal: '*'
+            Action: 's3:*'
+            Resource:
+              - !Sub '${FrontendS3Bucket.Arn}/*'
+              - !GetAtt FrontendS3Bucket.Arn
+            Condition:
+              Bool:
+                'aws:SecureTransport': 'false'
+      Bucket: !Ref FrontendS3Bucket
+
+  ############################################################################
+  #                          AWS WAF (WEB APPLICATION FIREWALL)              #
+  ############################################################################
+
+  WAFWebACL:
+    Type: AWS::WAFv2::WebACL
+    Properties:
+      Name: !Sub '${AWS::StackName}-${Environment}-waf'
+      Scope: CLOUDFRONT
+      DefaultAction:
+        Allow: {}
+      Rules:
+        # AWS Managed Rule - Core Rule Set (CRS)
+        - Name: AWSManagedRulesCommonRuleSet
+          Priority: 1
+          OverrideAction:
+            None: {}
+          Statement:
+            ManagedRuleGroupStatement:
+              VendorName: AWS
+              Name: AWSManagedRulesCommonRuleSet
+          VisibilityConfig:
+            SampledRequestsEnabled: true
+            CloudWatchMetricsEnabled: true
+            MetricName: AWSManagedRulesCommonRuleSetMetric
+        # AWS Managed Rule - Known Bad Inputs
+        - Name: AWSManagedRulesKnownBadInputsRuleSet
+          Priority: 2
+          OverrideAction:
+            None: {}
+          Statement:
+            ManagedRuleGroupStatement:
+              VendorName: AWS
+              Name: AWSManagedRulesKnownBadInputsRuleSet
+          VisibilityConfig:
+            SampledRequestsEnabled: true
+            CloudWatchMetricsEnabled: true
+            MetricName: AWSManagedRulesKnownBadInputsRuleSetMetric
+        # AWS Managed Rule - SQL Injection Protection
+        - Name: AWSManagedRulesSQLiRuleSet
+          Priority: 3
+          OverrideAction:
+            None: {}
+          Statement:
+            ManagedRuleGroupStatement:
+              VendorName: AWS
+              Name: AWSManagedRulesSQLiRuleSet
+          VisibilityConfig:
+            SampledRequestsEnabled: true
+            CloudWatchMetricsEnabled: true
+            MetricName: AWSManagedRulesSQLiRuleSetMetric
+        # Rate Limiting Rule - 2000 requests per 5 minutes per IP
+        - Name: RateLimitRule
+          Priority: 4
+          Action:
+            Block: {}
+          Statement:
+            RateBasedStatement:
+              Limit: 2000
+              AggregateKeyType: IP
+          VisibilityConfig:
+            SampledRequestsEnabled: true
+            CloudWatchMetricsEnabled: true
+            MetricName: RateLimitRuleMetric
+      VisibilityConfig:
+        SampledRequestsEnabled: true
+        CloudWatchMetricsEnabled: true
+        MetricName: !Sub '${AWS::StackName}-${Environment}-waf-metric'
+      Tags:
+        - Key: Name
+          Value: !Sub '${AWS::StackName}-${Environment}-waf'
+        - Key: Environment
+          Value: !Ref Environment
+        - Key: Service
+          Value: ab-testing-engine
+        - Key: Component
+          Value: waf
+
+  ############################################################################
+  #              CLOUDFRONT DISTRIBUTION (UNIFIED FRONTEND + BACKEND)        #
+  ############################################################################
+
+  # CloudFront Distribution serving both Frontend (S3) and Backend (Private ALB via VPC Origins)
+  CloudFrontDistribution:
+    Type: AWS::CloudFront::Distribution
+    Properties:
+      DistributionConfig:
+        Comment: !Sub 'Unified CloudFront distribution for ${AWS::StackName}-${Environment} - Frontend (S3) + Backend (VPC Origins)'
+        Enabled: true
+        HttpVersion: http2and3
+        PriceClass: PriceClass_100
+        DefaultRootObject: index.html
+        WebACLId: !GetAtt WAFWebACL.Arn
+        # Default behavior: Serve frontend static content from S3
+        DefaultCacheBehavior:
+          TargetOriginId: frontend-s3-origin
+          ViewerProtocolPolicy: redirect-to-https
+          AllowedMethods:
+            - GET
+            - HEAD
+            - OPTIONS
+          CachedMethods:
+            - GET
+            - HEAD
+            - OPTIONS
+          Compress: true
+          CachePolicyId: 658327ea-f89d-4fab-a63d-7e88639e58f6 # CachingOptimized
+          OriginRequestPolicyId: 88a5eaf4-2fd4-4709-b370-b4c650ea3fcf # CORS-S3Origin
+          ResponseHeadersPolicyId: eaab4381-ed33-4a86-88ca-d9558dc6cd63 # CORS-with-preflight-and-SecurityHeadersPolicy
+        # Cache behavior: Route /api/* to backend private ALB via VPC Origins
+        CacheBehaviors:
+          - PathPattern: /api/*
+            TargetOriginId: backend-vpc-origin
+            ViewerProtocolPolicy: redirect-to-https
+            AllowedMethods:
+              - GET
+              - HEAD
+              - OPTIONS
+              - PUT
+              - POST
+              - PATCH
+              - DELETE
+            CachedMethods:
+              - GET
+              - HEAD
+              - OPTIONS
+            Compress: true
+            CachePolicyId: 4135ea2d-6df8-44a3-9df3-4b5a84be39ad # CachingDisabled
+            OriginRequestPolicyId: 216adef6-5c7f-47e4-b989-5492eafa07d3 # AllViewer
+            ResponseHeadersPolicyId: eaab4381-ed33-4a86-88ca-d9558dc6cd63 # CORS-with-preflight-and-SecurityHeadersPolicy
+        Origins:
+          # Origin 1: S3 bucket for frontend static content
+          - Id: frontend-s3-origin
+            DomainName: !GetAtt FrontendS3Bucket.RegionalDomainName
+            OriginAccessControlId: !Ref CloudFrontS3OriginAccessControl
+            S3OriginConfig:
+              OriginAccessIdentity: ''
+          # Origin 2: Private ALB for backend API via VPC Origins
+          - Id: backend-vpc-origin
+            DomainName: !GetAtt ApplicationLoadBalancer.DNSName
+            VpcOriginConfig:
+              VpcOriginId: !GetAtt CloudFrontVPCOrigin.Id
+        CustomErrorResponses:
+          - ErrorCode: 403
+            ResponseCode: 200
+            ResponsePagePath: /index.html
+          - ErrorCode: 404
+            ResponseCode: 200
+            ResponsePagePath: /index.html
+        Logging:
+          Bucket: !Sub
+            - '${LoggingBucket}.s3.${AWS::Region}.amazonaws.com'
+            - LoggingBucket: !ImportValue
+                Fn::Sub: '${DataStackName}-logging-bucket'
+          Prefix: 'cloudfront-access-logs'
+        ViewerCertificate:
+          CloudFrontDefaultCertificate: true
+          MinimumProtocolVersion: TLSv1.2_2021
+      Tags:
+        - Key: Name
+          Value: !Sub '${AWS::StackName}-${Environment}-cloudfront'
+        - Key: Environment
+          Value: !Ref Environment
+        - Key: Service
+          Value: ab-testing-engine
+        - Key: Component
+          Value: cloudfront
+
+  # CloudFront Origin Access Control for S3
+  CloudFrontS3OriginAccessControl:
+    Type: AWS::CloudFront::OriginAccessControl
+    DependsOn: FrontendS3Bucket
+    Properties:
+      OriginAccessControlConfig:
+        Description: !Sub 'S3 Origin Access Control for ${AWS::StackName}-${Environment} frontend'
+        Name: !Sub '${AWS::StackName}-${Environment}-s3-oac'
+        OriginAccessControlOriginType: s3
+        SigningBehavior: always
+        SigningProtocol: sigv4
+
+  # CloudFront VPC Origin for Private ALB
+  CloudFrontVPCOrigin:
+    Type: AWS::CloudFront::VpcOrigin
+    Properties:
+      VpcOriginEndpointConfig:
+        Name: !Sub '${AWS::StackName}-${Environment}-alb-vpc-origin'
+        Arn: !Ref ApplicationLoadBalancer
+        HTTPPort: 80
+        OriginProtocolPolicy: http-only
+        OriginSSLProtocols:
+          - TLSv1.2
+      Tags:
+        - Key: Name
+          Value: !Sub '${AWS::StackName}-${Environment}-vpc-origin'
+        - Key: Environment
+          Value: !Ref Environment
+
+################################################################################
+#                                  OUTPUTS                                      #
+################################################################################
+
+Outputs:
+  # Backend Outputs
+  VPC:
+    Value: !Ref VPC
+    Export:
+      Name: !Sub '${AWS::StackName}-vpc'
+    Description: 'VPC ID'
+
+  PrivateALBDNSName:
+    Value: !GetAtt ApplicationLoadBalancer.DNSName
+    Export:
+      Name: !Sub '${AWS::StackName}-alb-dns'
+    Description: 'Private ALB DNS Name (accessible only via CloudFront VPC Origins)'
+
+  ECSCluster:
+    Value: !Ref ECSCluster
+    Export:
+      Name: !Sub '${AWS::StackName}-ecs-cluster'
+    Description: 'ECS Cluster Name'
+
+  ECSService:
+    Value: !Ref ECSService
+    Export:
+      Name: !Sub '${AWS::StackName}-ecs-service'
+    Description: 'ECS Service Name'
+
+  TaskDefinition:
+    Value: !Ref TaskDefinition
+    Export:
+      Name: !Sub '${AWS::StackName}-task-definition'
+    Description: 'ECS Task Definition ARN'
+
+  # Frontend Outputs
+  FrontendS3Bucket:
+    Value: !Ref FrontendS3Bucket
+    Export:
+      Name: !Sub '${AWS::StackName}-frontend-bucket'
+    Description: 'S3 Bucket for Frontend Static Content'
+
+  # CloudFront Outputs (Primary Public Endpoint)
+  CloudFrontDomainName:
+    Value: !GetAtt CloudFrontDistribution.DomainName
+    Export:
+      Name: !Sub '${AWS::StackName}-cloudfront-domain'
+    Description: 'PRIMARY PUBLIC ENDPOINT - Use this CloudFront domain to access the application'
+
+  CloudFrontDistributionId:
+    Value: !Ref CloudFrontDistribution
+    Export:
+      Name: !Sub '${AWS::StackName}-cloudfront-id'
+    Description: 'CloudFront Distribution ID'
+
+  CloudFrontURL:
+    Value: !Sub 'https://${CloudFrontDistribution.DomainName}'
+    Description: 'Complete HTTPS URL for accessing the A/B Testing Engine application'
+
+  # VPC Origin Outputs
+  CloudFrontVPCOriginId:
+    Value: !GetAtt CloudFrontVPCOrigin.Id
+    Export:
+      Name: !Sub '${AWS::StackName}-vpc-origin-id'
+    Description: 'CloudFront VPC Origin ID - Check status with: aws cloudfront get-vpc-origin --id <ID>'
+
+  CloudFrontVPCOriginStatus:
+    Value: !GetAtt CloudFrontVPCOrigin.Status
+    Description: 'VPC Origin Status (should be "Deployed" for traffic to flow)'
+
+  CloudFrontVPCOriginArn:
+    Value: !GetAtt CloudFrontVPCOrigin.Arn
+    Description: 'VPC Origin ARN'
+
+  # WAF Outputs
+  WAFWebACLId:
+    Value: !Ref WAFWebACL
+    Export:
+      Name: !Sub '${AWS::StackName}-waf-webacl-id'
+    Description: 'WAF WebACL ID'
+
+  WAFWebACLArn:
+    Value: !GetAtt WAFWebACL.Arn
+    Export:
+      Name: !Sub '${AWS::StackName}-waf-webacl-arn'
+    Description: 'WAF WebACL ARN - Protects CloudFront with managed rules for common attacks, SQL injection, and rate limiting'

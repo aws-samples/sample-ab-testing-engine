@@ -1,0 +1,28 @@
+{
+  "mcpServers": {
+    "ab-testing-context": {
+      "command": "python",
+      "args": [
+        "-m",
+        "mcp_server.server"
+      ],
+      "env": {
+        "PYTHONPATH": ".",
+        "AWS_REGION": "us-east-1",
+        "EXPERIMENTS_TABLE": "dev-ab-testing-experiments",
+        "PERSONALIZATION_TABLE": "dev-ab-testing-personalization",
+        "EVENTS_TABLE": "dev-ab-testing-events",
+        "LOG_LEVEL": "INFO"
+      },
+      "disabled": false,
+      "autoApprove": [
+        "get_user_profile",
+        "get_similar_users",
+        "get_experiment_context",
+        "get_session_context",
+        "get_user_journey",
+        "get_variant_performance"
+      ]
+    }
+  }
+}

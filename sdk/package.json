@@ -1,0 +1,42 @@
+{
+  "name": "ab-testing-engine-sdk",
+  "version": "1.0.0",
+  "description": "Lightweight JavaScript SDK for A/B testing engine",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "scripts": {
+    "build": "tsc",
+    "dev": "tsc --watch",
+    "test": "jest",
+    "test:watch": "jest --watch",
+    "demo": "python3 -m http.server 8080"
+  },
+  "keywords": [
+    "ab-testing",
+    "sdk",
+    "javascript",
+    "typescript",
+    "event-tracking",
+    "experimentation"
+  ],
+  "author": "AB Testing Team",
+  "license": "MIT",
+  "devDependencies": {
+    "typescript": "^5.2.2",
+    "jest": "^29.7.0",
+    "@types/jest": "^29.5.8",
+    "ts-jest": "^29.1.1",
+    "jest-environment-jsdom": "^29.7.0"
+  },
+  "files": [
+    "dist/**/*",
+    "src/**/*"
+  ],
+  "jest": {
+    "preset": "ts-jest",
+    "testEnvironment": "jsdom",
+    "setupFilesAfterEnv": [
+      "<rootDir>/src/setupTests.ts"
+    ]
+  }
+}

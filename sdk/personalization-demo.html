@@ -1,0 +1,709 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1.0"
+    />
+    <title>Personalization Demo - A/B Testing SDK</title>
+    <style>
+      body {
+        font-family: Arial, sans-serif;
+        max-width: 1200px;
+        margin: 0 auto;
+        padding: 20px;
+        background-color: #f5f5f5;
+      }
+      .demo-section {
+        margin: 20px 0;
+        padding: 20px;
+        border: 1px solid #ddd;
+        border-radius: 8px;
+        background-color: white;
+        box-shadow: 0 2px 4px rgba(0, 0, 0, 0.1);
+      }
+      .product-card {
+        border: 1px solid #e0e0e0;
+        border-radius: 8px;
+        padding: 20px;
+        margin: 10px 0;
+        background-color: #fafafa;
+      }
+      button {
+        padding: 12px 24px;
+        margin: 8px;
+        border: none;
+        border-radius: 6px;
+        cursor: pointer;
+        font-size: 16px;
+        transition: all 0.3s ease;
+      }
+      .cta-button {
+        background-color: #007bff;
+        color: white;
+        font-weight: bold;
+      }
+      .cta-button:hover {
+        background-color: #0056b3;
+        transform: translateY(-2px);
+      }
+      .secondary-button {
+        background-color: #6c757d;
+        color: white;
+      }
+      .secondary-button:hover {
+        background-color: #545b62;
+      }
+      .status {
+        background-color: #f8f9fa;
+        padding: 15px;
+        border-radius: 6px;
+        font-family: monospace;
+        white-space: pre-wrap;
+        border-left: 4px solid #007bff;
+        font-size: 12px;
+      }
+      .metrics {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+        gap: 15px;
+        margin: 20px 0;
+      }
+      .metric-card {
+        background-color: #e9ecef;
+        padding: 15px;
+        border-radius: 6px;
+        text-align: center;
+      }
+      .metric-value {
+        font-size: 24px;
+        font-weight: bold;
+        color: #007bff;
+      }
+      .metric-label {
+        font-size: 14px;
+        color: #6c757d;
+        margin-top: 5px;
+      }
+      .variant-display {
+        border: 2px solid #28a745;
+        background-color: #d4edda;
+        padding: 20px;
+        border-radius: 8px;
+        margin: 15px 0;
+      }
+      .personalization-info {
+        background-color: #fff3cd;
+        border: 1px solid #ffeaa7;
+        padding: 15px;
+        border-radius: 6px;
+        margin: 10px 0;
+      }
+    </style>
+  </head>
+  <body>
+    <h1>🎯 AI-Powered Personalization Demo</h1>
+    <p>
+      This demo shows how the A/B testing SDK uses AI personalization to select
+      optimal variants based on user behavior.
+    </p>
+
+    <div class="demo-section">
+      <h2>📊 User Profile & Session Metrics</h2>
+      <div class="metrics">
+        <div class="metric-card">
+          <div
+            class="metric-value"
+            id="engagement-score"
+          >
+            0.50
+          </div>
+          <div class="metric-label">Engagement Score</div>
+        </div>
+        <div class="metric-card">
+          <div
+            class="metric-value"
+            id="conversion-likelihood"
+          >
+            0.30
+          </div>
+          <div class="metric-label">Conversion Likelihood</div>
+        </div>
+        <div class="metric-card">
+          <div
+            class="metric-value"
+            id="pages-visited"
+          >
+            1
+          </div>
+          <div class="metric-label">Pages Visited</div>
+        </div>
+        <div class="metric-card">
+          <div
+            class="metric-value"
+            id="session-duration"
+          >
+            0s
+          </div>
+          <div class="metric-label">Session Duration</div>
+        </div>
+      </div>
+
+      <div class="personalization-info">
+        <strong>Personalization Status:</strong>
+        <span id="personalization-status">Initializing...</span><br />
+        <strong>User ID:</strong> <span id="user-id">-</span><br />
+        <strong>Session ID:</strong> <span id="session-id">-</span><br />
+        <strong>Device Type:</strong> <span id="device-type">-</span>
+      </div>
+    </div>
+
+    <div class="demo-section">
+      <h2>🛍️ Product Page Simulation</h2>
+      <div class="product-card">
+        <h3>Premium Wireless Headphones</h3>
+        <p>
+          High-quality noise-canceling headphones with 30-hour battery life.
+        </p>
+        <p>
+          <strong>Price: $199.99</strong>
+          <span style="text-decoration: line-through; color: #999"
+            >$249.99</span
+          >
+        </p>
+
+        <div
+          id="variant-display"
+          class="variant-display"
+          style="display: none"
+        >
+          <h4>🎯 AI-Selected Variant</h4>
+          <div id="variant-info"></div>
+        </div>
+
+        <button
+          id="get-variant-btn"
+          class="secondary-button"
+          onclick="getPersonalizedVariant()"
+        >
+          Get AI-Personalized Variant
+        </button>
+
+        <div id="cta-container">
+          <!-- CTA button will be inserted here based on variant -->
+        </div>
+      </div>
+    </div>
+
+    <div class="demo-section">
+      <h2>🎮 Interaction Simulator</h2>
+      <p>
+        Simulate different user behaviors to see how personalization adapts:
+      </p>
+
+      <button
+        onclick="simulateProductView()"
+        class="secondary-button"
+      >
+        View Product
+      </button>
+      <button
+        onclick="simulateCartAdd()"
+        class="secondary-button"
+      >
+        Add to Cart
+      </button>
+      <button
+        onclick="simulateScroll()"
+        class="secondary-button"
+      >
+        Scroll Page
+      </button>
+      <button
+        onclick="simulateConversion()"
+        class="cta-button"
+      >
+        Complete Purchase
+      </button>
+
+      <div class="personalization-info">
+        <strong>Behavioral Signals:</strong>
+        <span id="behavioral-signals">None yet</span>
+      </div>
+    </div>
+
+    <div class="demo-section">
+      <h2>📈 Real-time Context</h2>
+      <div
+        id="context-display"
+        class="status"
+      >
+        Loading user context...
+      </div>
+      <button
+        onclick="refreshContext()"
+        class="secondary-button"
+      >
+        Refresh Context
+      </button>
+    </div>
+
+    <script src="./dist/bundle.js"></script>
+    <script>
+      // Fixed user pool (10 users) - localStorage commented out for local testing
+      const getFixedUserId = () => {
+        // const stored = localStorage.getItem('ab_testing_user_data');
+        // const now = Date.now();
+        // const thirtyDays = 30 * 24 * 60 * 60 * 1000;
+
+        // if (stored) {
+        //   const data = JSON.parse(stored);
+        //   if (now - data.timestamp < thirtyDays) {
+        //     return data.userId;
+        //   }
+        // }
+
+        const userIndex = Math.floor(Math.random() * 10) + 1;
+        const userId = `user_${userIndex.toString().padStart(2, '0')}`;
+        // localStorage.setItem('ab_testing_user_data', JSON.stringify({
+        //   userId,
+        //   timestamp: now
+        // }));
+        return userId;
+      };
+
+      // Initialize SDK with personalization enabled
+      // Note: In production, API keys should be managed securely via environment variables
+      abTestingSDK.init({
+        apiEndpoint: 'http://localhost:8000',
+        userId: getFixedUserId(),
+        retryAttempts: 3,
+        queueSize: 50,
+      });
+
+      // Set initial user context for personalization
+      abTestingSDK.setUserContext({
+        userSegment: 'new_visitor',
+        devicePreference: 'desktop',
+        visualPreference: 'balanced',
+        interactionStyle: 'standard',
+      });
+
+      // Make SDK available globally
+      window.sdk = abTestingSDK;
+
+      // Start session tracking
+      let sessionStartTime = Date.now();
+      let pageViews = 1;
+      let behavioralSignals = [];
+      let currentVariant = null; // Store current variant for interaction tracking
+
+      // Initialize immediately
+      updatePersonalizationStatus();
+      updateMetrics();
+      // Update metrics periodically
+      setInterval(updateMetrics, 2000);
+
+      function updatePersonalizationStatus() {
+        const status = window.sdk.getStatus();
+        document.getElementById('personalization-status').textContent =
+          status.initialized ? 'Active' : 'Initializing...';
+        document.getElementById('user-id').textContent = status.userId || '-';
+        document.getElementById('session-id').textContent = status.sessionId
+          ? status.sessionId.slice(-8)
+          : '-';
+        document.getElementById('device-type').textContent = 'Desktop'; // Simple detection
+      }
+
+      function updateMetrics() {
+        const sessionDuration = Math.floor(
+          (Date.now() - sessionStartTime) / 1000
+        );
+        document.getElementById('session-duration').textContent =
+          sessionDuration + 's';
+        document.getElementById('pages-visited').textContent = pageViews;
+        document.getElementById('behavioral-signals').textContent =
+          behavioralSignals.length > 0
+            ? behavioralSignals.join(', ')
+            : 'None yet';
+      }
+
+      function simulateProductView() {
+        window.sdk.trackProductView(
+          'premium-headphones-001',
+          currentVariant?.experimentId,
+          currentVariant?.id
+        );
+        behavioralSignals.push('product_view');
+        updateMetrics();
+      }
+
+      function simulateCartAdd() {
+        window.sdk.trackEvent('add_to_cart', {
+          productId: 'premium-headphones-001',
+          experimentId: currentVariant?.experimentId,
+          variantId: currentVariant?.id,
+        });
+        behavioralSignals.push('cart_add');
+        updateMetrics();
+      }
+
+      function simulateScroll() {
+        window.sdk.trackScrollDepth(0.75);
+        behavioralSignals.push('scroll_75%');
+        updateMetrics();
+      }
+
+      function simulateConversion() {
+        window.sdk.trackConversion(
+          'purchase',
+          199.99,
+          currentVariant?.experimentId,
+          currentVariant?.id
+        );
+        behavioralSignals.push('conversion');
+        updateMetrics();
+      }
+
+      function refreshContext() {
+        const context = {
+          sessionDuration: Math.floor((Date.now() - sessionStartTime) / 1000),
+          pageViews,
+          behavioralSignals,
+          currentVariant: currentVariant?.id || 'none',
+        };
+        document.getElementById('context-display').textContent = JSON.stringify(
+          context,
+          null,
+          2
+        );
+      }
+
+      function displayVariant(variant) {
+        const display = document.getElementById('variant-display');
+        const info = document.getElementById('variant-info');
+        const container = document.getElementById('cta-container');
+
+        display.style.display = 'block';
+        // Safely create variant info content
+        info.innerHTML = '';
+        const variantText = document.createElement('div');
+        variantText.innerHTML = '<strong>Variant:</strong> ';
+        variantText.appendChild(document.createTextNode(variant.id));
+        variantText.appendChild(document.createElement('br'));
+
+        const expText = document.createElement('div');
+        expText.innerHTML = '<strong>Experiment:</strong> ';
+        expText.appendChild(document.createTextNode(variant.experimentId));
+        expText.appendChild(document.createElement('br'));
+
+        const confText = document.createElement('div');
+        confText.innerHTML = '<strong>Confidence:</strong> ';
+        confText.appendChild(
+          document.createTextNode((variant.confidence * 100).toFixed(1) + '%')
+        );
+        confText.appendChild(document.createElement('br'));
+
+        const reasonText = document.createElement('div');
+        reasonText.innerHTML = '<strong>Reasoning:</strong> ';
+        reasonText.appendChild(
+          document.createTextNode(variant.reasoning || 'AI-optimized selection')
+        );
+
+        info.appendChild(variantText);
+        info.appendChild(expText);
+        info.appendChild(confText);
+        info.appendChild(reasonText);
+
+        // Create CTA button based on variant
+        const buttonText =
+          variant.id === 'A'
+            ? 'Buy Now'
+            : variant.id === 'B'
+            ? 'Buy Now 🛒'
+            : 'Buy Now - Free Shipping!';
+
+        // Safely create CTA button
+        container.innerHTML = '';
+        const button = document.createElement('button');
+        button.className = 'cta-button';
+        button.textContent = buttonText;
+        button.onclick = handleCTAClick;
+        container.appendChild(button);
+      }
+
+      function handleCTAClick() {
+        if (currentVariant) {
+          window.sdk.trackEvent('button_clicked', {
+            elementId: 'cta-button',
+            experimentId: currentVariant.experimentId,
+            variantId: currentVariant.id,
+          });
+          behavioralSignals.push('cta_click');
+          updateMetrics();
+          alert('🎉 CTA clicked! Check the console for tracking data.');
+        }
+      }
+    </script>
+
+    <script>
+      async function getPersonalizedVariant() {
+        const button = document.getElementById('get-variant-btn');
+        const originalText = button.textContent;
+
+        // Show loading state
+        button.textContent = '🔄 Loading...';
+        button.disabled = true;
+        button.style.opacity = '0.7';
+
+        try {
+          const experimentId = 'exp-0b52459a';
+          const variant = await window.sdk.getVariant(experimentId);
+
+          if (variant) {
+            currentVariant = variant; // Store for interaction tracking
+            displayVariant(variant);
+
+            // Track that we showed this variant
+            window.sdk.trackEvent('page_visited', {
+              experimentId: experimentId,
+              variantId: variant.id,
+            });
+          } else {
+            const errorMsg = document.createElement('p');
+            errorMsg.style.color = 'red';
+            errorMsg.textContent =
+              'No variant received - check backend connection';
+            const variantInfo = document.getElementById('variant-info');
+            variantInfo.innerHTML = '';
+            variantInfo.appendChild(errorMsg);
+            document.getElementById('variant-display').style.display = 'block';
+          }
+        } catch (error) {
+          console.error('Failed to get variant:', error);
+          const errorMsg = document.createElement('p');
+          errorMsg.style.color = 'red';
+          errorMsg.textContent = 'Error: ' + error.message;
+          const variantInfo = document.getElementById('variant-info');
+          variantInfo.innerHTML = '';
+          variantInfo.appendChild(errorMsg);
+          document.getElementById('variant-display').style.display = 'block';
+        } finally {
+          // Reset button state
+          button.textContent = originalText;
+          button.disabled = false;
+          button.style.opacity = '1';
+        }
+      }
+
+      function displayVariant(variant) {
+        const variantInfo = document.getElementById('variant-info');
+        const ctaContainer = document.getElementById('cta-container');
+
+        // Display variant information safely
+        variantInfo.innerHTML = '';
+
+        const variantIdP = document.createElement('p');
+        variantIdP.innerHTML = '<strong>Variant ID:</strong> ';
+        variantIdP.appendChild(document.createTextNode(variant.id));
+
+        const experimentP = document.createElement('p');
+        experimentP.innerHTML = '<strong>Experiment:</strong> ';
+        experimentP.appendChild(document.createTextNode(variant.experimentId));
+
+        const configLabel = document.createElement('p');
+        configLabel.innerHTML = '<strong>Configuration:</strong>';
+
+        const configPre = document.createElement('pre');
+        configPre.textContent = JSON.stringify(variant.config, null, 2);
+
+        variantInfo.appendChild(variantIdP);
+        variantInfo.appendChild(experimentP);
+        variantInfo.appendChild(configLabel);
+        variantInfo.appendChild(configPre);
+
+        // Create CTA button based on variant config
+        const ctaButton = document.createElement('button');
+        ctaButton.className = 'cta-button';
+        ctaButton.textContent = variant.config.ctaButton?.text || 'Buy Now';
+        ctaButton.style.backgroundColor =
+          variant.config.ctaButton?.color || '#007bff';
+        ctaButton.onclick = () => handleCTAClick(variant.id);
+
+        // Add emoji if configured
+        if (variant.config.ctaButton?.hasEmoji) {
+          ctaButton.textContent = '🛒 ' + ctaButton.textContent;
+        }
+
+        // Clear and add new button
+        ctaContainer.innerHTML = '';
+        ctaContainer.appendChild(ctaButton);
+
+        // Show messaging if configured
+        if (variant.config.messaging?.showFreeShipping) {
+          const shippingMsg = document.createElement('p');
+          shippingMsg.style.color = '#28a745';
+          shippingMsg.style.fontWeight = 'bold';
+          shippingMsg.textContent =
+            variant.config.messaging.incentiveText ||
+            '🚚 Free shipping on orders over $100!';
+          ctaContainer.appendChild(shippingMsg);
+        }
+
+        document.getElementById('variant-display').style.display = 'block';
+      }
+
+      function handleCTAClick(variantId) {
+        const experimentId = 'exp-0b52459a';
+        window.sdk.trackButtonClick('product-cta', experimentId, variantId);
+        addBehavioralSignal('cta_click');
+        alert(
+          '🎉 CTA clicked! Personalization system is learning from this interaction.'
+        );
+      }
+
+      function simulateProductView() {
+        const experimentId = 'exp-0b52459a';
+        window.sdk.trackProductView(
+          'headphones-premium',
+          experimentId,
+          currentVariant?.id
+        );
+        addBehavioralSignal('product_view');
+        updateMetrics();
+      }
+
+      function simulateCartAdd() {
+        const experimentId = 'exp-0b52459a';
+        window.sdk.trackCartInteraction(
+          'add',
+          'headphones-premium',
+          experimentId,
+          currentVariant?.id
+        );
+        addBehavioralSignal('cart_add');
+        updateMetrics();
+      }
+
+      function simulateScroll() {
+        // Simulate scroll to 75%
+        window.sdk.trackScrollDepth(0.75);
+        addBehavioralSignal('deep_scroll');
+        updateMetrics();
+      }
+
+      function simulateConversion() {
+        const experimentId = 'exp-0b52459a';
+        window.sdk.trackEvent('purchase_completed', {
+          value: 199.99,
+          experimentId: experimentId,
+          variantId: currentVariant?.id,
+        });
+        addBehavioralSignal('conversion');
+        updateMetrics();
+        alert(
+          '🎉 Conversion tracked! This will significantly improve your personalization profile.'
+        );
+      }
+
+      function addBehavioralSignal(signal) {
+        behavioralSignals.push(signal);
+        if (behavioralSignals.length > 10) {
+          behavioralSignals = behavioralSignals.slice(-10);
+        }
+        document.getElementById('behavioral-signals').textContent =
+          behavioralSignals.length > 0
+            ? behavioralSignals.join(', ')
+            : 'None yet';
+      }
+
+      function updatePersonalizationStatus() {
+        try {
+          if (!window.sdk) {
+            document.getElementById('personalization-status').textContent =
+              'SDK not loaded';
+            return;
+          }
+
+          const status = window.sdk.getStatus();
+          document.getElementById('personalization-status').textContent =
+            status.initialized ? 'Active' : 'Inactive';
+          document.getElementById('user-id').textContent = status.userId || '-';
+          document.getElementById('session-id').textContent =
+            status.sessionId || '-';
+          document.getElementById('device-type').textContent =
+            /Mobi|Android/i.test(navigator.userAgent) ? 'Mobile' : 'Desktop';
+        } catch (error) {
+          document.getElementById('personalization-status').textContent =
+            'Error: ' + error.message;
+        }
+      }
+
+      function updateMetrics() {
+        const sessionDuration = Math.floor(
+          (Date.now() - sessionStartTime) / 1000
+        );
+
+        // Calculate engagement score based on activity
+        const engagementScore = Math.min(
+          1.0,
+          0.3 + behavioralSignals.length * 0.1 + (sessionDuration / 300) * 0.2
+        );
+
+        // Calculate conversion likelihood based on behavior
+        const conversionLikelihood = Math.min(
+          1.0,
+          0.2 +
+            behavioralSignals.filter(
+              (s) => s.includes('cart') || s.includes('product')
+            ).length *
+              0.15
+        );
+
+        document.getElementById('engagement-score').textContent =
+          engagementScore.toFixed(2);
+        document.getElementById('conversion-likelihood').textContent =
+          conversionLikelihood.toFixed(2);
+        document.getElementById('pages-visited').textContent = pageViews;
+        document.getElementById('session-duration').textContent =
+          sessionDuration + 's';
+      }
+
+      async function refreshContext() {
+        try {
+          if (!window.sdk) {
+            throw new Error('SDK not initialized');
+          }
+
+          const status = window.sdk.getStatus();
+          const context = {
+            userId: status.userId,
+            sessionId: status.sessionId,
+            behavioralSignals: behavioralSignals,
+            sessionDuration: Math.floor((Date.now() - sessionStartTime) / 1000),
+            pagesVisited: pageViews,
+            engagementLevel: parseFloat(
+              document.getElementById('engagement-score').textContent
+            ),
+            conversionLikelihood: parseFloat(
+              document.getElementById('conversion-likelihood').textContent
+            ),
+          };
+
+          document.getElementById('context-display').textContent =
+            JSON.stringify(context, null, 2);
+        } catch (error) {
+          document.getElementById('context-display').textContent =
+            'Error loading context: ' + error.message;
+        }
+      }
+
+      // Auto-refresh context every 5 seconds
+      setInterval(refreshContext, 5000);
+
+      // Initial context load
+      setTimeout(refreshContext, 1000);
+    </script>
+  </body>
+</html>

@@ -1,0 +1,746 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: 'DynamoDB tables for A/B Testing Engine with GSI and TTL configuration'
+
+#------------------------------------------------------
+# Parameters
+#------------------------------------------------------
+Parameters:
+  Environment:
+    Type: String
+    Default: 'dev'
+    AllowedValues: ['dev', 'staging', 'prod']
+    Description: 'Environment name for resource naming'
+
+#------------------------------------------------------
+# Resources: DynamoDB Tables and S3 Bucket
+#------------------------------------------------------
+Resources:
+  # KMS Key for DynamoDB Encryption
+  DynamoDBKMSKey:
+    Type: AWS::KMS::Key
+    Properties:
+      EnableKeyRotation: true
+      Description: 'KMS key for DynamoDB table encryption'
+      KeyPolicy:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: Enable IAM User Permissions
+            Effect: Allow
+            Principal:
+              AWS: !Sub 'arn:aws:iam::${AWS::AccountId}:root'
+            Action:
+              - 'kms:Create*'
+              - 'kms:Describe*'
+              - 'kms:Enable*'
+              - 'kms:List*'
+              - 'kms:Put*'
+              - 'kms:Update*'
+              - 'kms:Revoke*'
+              - 'kms:Disable*'
+              - 'kms:Get*'
+              - 'kms:Delete*'
+              - 'kms:ScheduleKeyDeletion'
+              - 'kms:CancelKeyDeletion'
+              - 'kms:TagResource'
+              - 'kms:UntagResource'
+              - 'kms:Encrypt'
+              - 'kms:Decrypt'
+              - 'kms:ReEncrypt*'
+              - 'kms:GenerateDataKey*'
+              - 'kms:CreateGrant'
+            Resource: '*'
+          - Sid: Allow DynamoDB to use the key
+            Effect: Allow
+            Principal:
+              Service: dynamodb.amazonaws.com
+            Action:
+              - 'kms:Decrypt'
+              - 'kms:DescribeKey'
+              - 'kms:CreateGrant'
+            Resource: '*'
+      Tags:
+        - Key: Environment
+          Value: !Ref Environment
+        - Key: Service
+          Value: ab-testing-engine
+
+  DynamoDBKMSKeyAlias:
+    Type: AWS::KMS::Alias
+    Properties:
+      AliasName: !Sub 'alias/${AWS::StackName}-${Environment}-dynamodb'
+      TargetKeyId: !Ref DynamoDBKMSKey
+
+  # S3 Bucket for Access Logs (no logging on itself to avoid circular dependency)
+  LoggingBucket:
+    Type: AWS::S3::Bucket
+    Metadata:
+      cdk_nag:
+        rules_to_suppress:
+          - id: AwsSolutions-S1
+            reason: 'This is the logging bucket itself. Enabling server access logs on it would create a circular dependency. Access to this bucket is controlled through bucket policies and CloudTrail.'
+    Properties:
+      BucketName: !Sub '${AWS::StackName}-${Environment}-access-logs-${AWS::Region}-${AWS::AccountId}'
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      VersioningConfiguration:
+        Status: Enabled
+      OwnershipControls:
+        Rules:
+          - ObjectOwnership: BucketOwnerPreferred
+      LifecycleConfiguration:
+        Rules:
+          - Id: DeleteOldLogs
+            Status: Enabled
+            ExpirationInDays: 90
+      Tags:
+        - Key: Environment
+          Value: !Ref Environment
+        - Key: Service
+          Value: ab-testing-engine
+        - Key: Component
+          Value: access-logs
+
+  LoggingBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    DependsOn: LoggingBucket
+    Properties:
+      Bucket: !Ref LoggingBucket
+      PolicyDocument:
+        Version: 2012-10-17
+        Statement:
+          - Sid: DenyInsecureTransport
+            Effect: Deny
+            Principal: '*'
+            Action: 's3:*'
+            Resource:
+              - !Sub '${LoggingBucket.Arn}/*'
+              - !GetAtt LoggingBucket.Arn
+            Condition:
+              Bool:
+                'aws:SecureTransport': 'false'
+          - Sid: S3ServerAccessLogsPolicy
+            Effect: Allow
+            Principal:
+              Service: logging.s3.amazonaws.com
+            Action: 's3:PutObject'
+            Resource: !Sub '${LoggingBucket.Arn}/*'
+            Condition:
+              StringEquals:
+                'aws:SourceAccount': !Ref 'AWS::AccountId'
+          - Sid: ALBAccessLogsPolicy
+            Effect: Allow
+            Principal:
+              Service: logdelivery.elasticloadbalancing.amazonaws.com
+            Action: 's3:PutObject'
+            Resource: !Sub '${LoggingBucket.Arn}/alb-logs/AWSLogs/${AWS::AccountId}/*'
+            Condition:
+              ArnLike:
+                'aws:SourceArn': !Sub 'arn:aws:elasticloadbalancing:${AWS::Region}:${AWS::AccountId}:loadbalancer/*'
+          - Sid: CloudFrontAccessLogsPolicy
+            Effect: Allow
+            Principal:
+              Service: cloudfront.amazonaws.com
+            Action: 's3:PutObject'
+            Resource: !Sub '${LoggingBucket.Arn}/cloudfront-access-logs/*'
+            Condition:
+              StringEquals:
+                'aws:SourceAccount': !Ref 'AWS::AccountId'
+
+  # Experiments Table
+  ExperimentsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: experiment_id
+          AttributeType: S
+        - AttributeName: status
+          AttributeType: S
+        - AttributeName: created_at
+          AttributeType: N
+        - AttributeName: goal
+          AttributeType: S
+        - AttributeName: created_by
+          AttributeType: S
+      KeySchema:
+        - AttributeName: experiment_id
+          KeyType: HASH
+      GlobalSecondaryIndexes:
+        - IndexName: status-created-index
+          KeySchema:
+            - AttributeName: status
+              KeyType: HASH
+            - AttributeName: created_at
+              KeyType: RANGE
+          Projection:
+            ProjectionType: ALL
+        - IndexName: goal-created-index
+          KeySchema:
+            - AttributeName: goal
+              KeyType: HASH
+            - AttributeName: created_at
+              KeyType: RANGE
+          Projection:
+            ProjectionType: ALL
+        - IndexName: creator-created-index
+          KeySchema:
+            - AttributeName: created_by
+              KeyType: HASH
+            - AttributeName: created_at
+              KeyType: RANGE
+          Projection:
+            ProjectionType: ALL
+      SSESpecification:
+        SSEEnabled: true
+        SSEType: KMS
+        KMSMasterKeyId: !Ref DynamoDBKMSKey
+      TimeToLiveSpecification:
+        AttributeName: ttl
+        Enabled: true
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+      Tags:
+        - Key: Environment
+          Value: !Ref Environment
+        - Key: Service
+          Value: ab-testing-engine
+        - Key: Component
+          Value: experiments
+
+  # Personalization Profiles Table
+  PersonalizationProfilesTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: user_id
+          AttributeType: S
+        - AttributeName: similarity_cluster
+          AttributeType: S
+        - AttributeName: last_updated
+          AttributeType: N
+        - AttributeName: engagement_score
+          AttributeType: N
+        - AttributeName: conversion_likelihood
+          AttributeType: N
+      KeySchema:
+        - AttributeName: user_id
+          KeyType: HASH
+      GlobalSecondaryIndexes:
+        - IndexName: similarity-cluster-index
+          KeySchema:
+            - AttributeName: similarity_cluster
+              KeyType: HASH
+            - AttributeName: last_updated
+              KeyType: RANGE
+          Projection:
+            ProjectionType: ALL
+        - IndexName: engagement-updated-index
+          KeySchema:
+            - AttributeName: engagement_score
+              KeyType: HASH
+            - AttributeName: last_updated
+              KeyType: RANGE
+          Projection:
+            ProjectionType: ALL
+        - IndexName: conversion-updated-index
+          KeySchema:
+            - AttributeName: conversion_likelihood
+              KeyType: HASH
+            - AttributeName: last_updated
+              KeyType: RANGE
+          Projection:
+            ProjectionType: ALL
+      SSESpecification:
+        SSEEnabled: true
+        SSEType: KMS
+        KMSMasterKeyId: !Ref DynamoDBKMSKey
+      TimeToLiveSpecification:
+        AttributeName: ttl
+        Enabled: true
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+      Tags:
+        - Key: Environment
+          Value: !Ref Environment
+        - Key: Service
+          Value: ab-testing-engine
+        - Key: Component
+          Value: personalization
+
+  # Events Table
+  EventsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: event_id
+          AttributeType: S
+        - AttributeName: user_id
+          AttributeType: S
+        - AttributeName: session_id
+          AttributeType: S
+        - AttributeName: experiment_id
+          AttributeType: S
+        - AttributeName: timestamp
+          AttributeType: N
+        - AttributeName: variant_id
+          AttributeType: S
+        - AttributeName: personalization_profile_id
+          AttributeType: S
+      KeySchema:
+        - AttributeName: event_id
+          KeyType: HASH
+      GlobalSecondaryIndexes:
+        - IndexName: user-timestamp-index
+          KeySchema:
+            - AttributeName: user_id
+              KeyType: HASH
+            - AttributeName: timestamp
+              KeyType: RANGE
+          Projection:
+            ProjectionType: ALL
+        - IndexName: session-timestamp-index
+          KeySchema:
+            - AttributeName: session_id
+              KeyType: HASH
+            - AttributeName: timestamp
+              KeyType: RANGE
+          Projection:
+            ProjectionType: ALL
+        - IndexName: experiment-timestamp-index
+          KeySchema:
+            - AttributeName: experiment_id
+              KeyType: HASH
+            - AttributeName: timestamp
+              KeyType: RANGE
+          Projection:
+            ProjectionType: ALL
+        - IndexName: experiment-variant-index
+          KeySchema:
+            - AttributeName: experiment_id
+              KeyType: HASH
+            - AttributeName: variant_id
+              KeyType: RANGE
+          Projection:
+            ProjectionType: ALL
+        - IndexName: personalization-timestamp-index
+          KeySchema:
+            - AttributeName: personalization_profile_id
+              KeyType: HASH
+            - AttributeName: timestamp
+              KeyType: RANGE
+          Projection:
+            ProjectionType: ALL
+      SSESpecification:
+        SSEEnabled: true
+        SSEType: KMS
+        KMSMasterKeyId: !Ref DynamoDBKMSKey
+      TimeToLiveSpecification:
+        AttributeName: ttl
+        Enabled: true
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+      Tags:
+        - Key: Environment
+          Value: !Ref Environment
+        - Key: Service
+          Value: ab-testing-engine
+        - Key: Component
+          Value: events
+
+  # Assignment History Table
+  AssignmentHistoryTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: assignment_id
+          AttributeType: S
+        - AttributeName: user_id
+          AttributeType: S
+        - AttributeName: experiment_id
+          AttributeType: S
+        - AttributeName: assigned_at
+          AttributeType: N
+        - AttributeName: variant_id
+          AttributeType: S
+      KeySchema:
+        - AttributeName: assignment_id
+          KeyType: HASH
+      GlobalSecondaryIndexes:
+        - IndexName: user-experiment-index
+          KeySchema:
+            - AttributeName: user_id
+              KeyType: HASH
+            - AttributeName: experiment_id
+              KeyType: RANGE
+          Projection:
+            ProjectionType: ALL
+        - IndexName: experiment-assigned-index
+          KeySchema:
+            - AttributeName: experiment_id
+              KeyType: HASH
+            - AttributeName: assigned_at
+              KeyType: RANGE
+          Projection:
+            ProjectionType: ALL
+        - IndexName: experiment-variant-index
+          KeySchema:
+            - AttributeName: experiment_id
+              KeyType: HASH
+            - AttributeName: variant_id
+              KeyType: RANGE
+          Projection:
+            ProjectionType: ALL
+      SSESpecification:
+        SSEEnabled: true
+        SSEType: KMS
+        KMSMasterKeyId: !Ref DynamoDBKMSKey
+      TimeToLiveSpecification:
+        AttributeName: ttl
+        Enabled: true
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+      Tags:
+        - Key: Environment
+          Value: !Ref Environment
+        - Key: Service
+          Value: ab-testing-engine
+        - Key: Component
+          Value: assignments
+
+  # Batch Jobs Table
+  BatchJobsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: job_id
+          AttributeType: S
+        - AttributeName: job_type
+          AttributeType: S
+        - AttributeName: status
+          AttributeType: S
+        - AttributeName: created_at
+          AttributeType: N
+        - AttributeName: created_by
+          AttributeType: S
+      KeySchema:
+        - AttributeName: job_id
+          KeyType: HASH
+      GlobalSecondaryIndexes:
+        - IndexName: status-created-index
+          KeySchema:
+            - AttributeName: status
+              KeyType: HASH
+            - AttributeName: created_at
+              KeyType: RANGE
+          Projection:
+            ProjectionType: ALL
+        - IndexName: type-created-index
+          KeySchema:
+            - AttributeName: job_type
+              KeyType: HASH
+            - AttributeName: created_at
+              KeyType: RANGE
+          Projection:
+            ProjectionType: ALL
+        - IndexName: creator-created-index
+          KeySchema:
+            - AttributeName: created_by
+              KeyType: HASH
+            - AttributeName: created_at
+              KeyType: RANGE
+          Projection:
+            ProjectionType: ALL
+      SSESpecification:
+        SSEEnabled: true
+        SSEType: KMS
+        KMSMasterKeyId: !Ref DynamoDBKMSKey
+      TimeToLiveSpecification:
+        AttributeName: ttl
+        Enabled: true
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+      Tags:
+        - Key: Environment
+          Value: !Ref Environment
+        - Key: Service
+          Value: ab-testing-engine
+        - Key: Component
+          Value: batch-jobs
+
+  # S3 Bucket for Event Logs
+  EventLogsBucket:
+    Type: AWS::S3::Bucket
+    DependsOn: LoggingBucketPolicy
+    Properties:
+      BucketName: !Sub '${AWS::StackName}-${Environment}-event-logs-${AWS::Region}-${AWS::AccountId}'
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      VersioningConfiguration:
+        Status: Enabled
+      LoggingConfiguration:
+        DestinationBucketName: !Ref LoggingBucket
+        LogFilePrefix: event-logs/
+      LifecycleConfiguration:
+        Rules:
+          - Id: DeleteOldLogs
+            Status: Enabled
+            ExpirationInDays: 90
+      Tags:
+        - Key: Environment
+          Value: !Ref Environment
+        - Key: Service
+          Value: ab-testing-engine
+        - Key: Component
+          Value: event-logs
+
+  EventLogsBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    DependsOn: EventLogsBucket
+    Properties:
+      Bucket: !Ref EventLogsBucket
+      PolicyDocument:
+        Version: 2012-10-17
+        Statement:
+          - Sid: DenyInsecureTransport
+            Effect: Deny
+            Principal: '*'
+            Action: 's3:*'
+            Resource:
+              - !Sub '${EventLogsBucket.Arn}/*'
+              - !GetAtt EventLogsBucket.Arn
+            Condition:
+              Bool:
+                'aws:SecureTransport': 'false'
+          - Sid: AllowECSTaskRolePutObject
+            Effect: Allow
+            Principal:
+              AWS: !Sub 'arn:aws:iam::${AWS::AccountId}:root'
+            Action:
+              - 's3:PutObject'
+            Resource: !Sub '${EventLogsBucket.Arn}/*'
+            Condition:
+              StringEquals:
+                's3:x-amz-server-side-encryption': 'AES256'
+          - Sid: AllowECSTaskRoleGetObject
+            Effect: Allow
+            Principal:
+              AWS: !Sub 'arn:aws:iam::${AWS::AccountId}:root'
+            Action:
+              - 's3:GetObject'
+            Resource: !Sub '${EventLogsBucket.Arn}/*'
+
+  # KMS Key for ECR encryption
+  ECRKMSKey:
+    Type: AWS::KMS::Key
+    Properties:
+      EnableKeyRotation: true
+      Description: !Sub 'KMS key for ${AWS::StackName}-${Environment} ECR encryption'
+      KeyPolicy:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: Enable IAM User Permissions
+            Effect: Allow
+            Principal:
+              AWS: !Sub 'arn:aws:iam::${AWS::AccountId}:root'
+            Action:
+              - 'kms:Create*'
+              - 'kms:Describe*'
+              - 'kms:Enable*'
+              - 'kms:List*'
+              - 'kms:Put*'
+              - 'kms:Update*'
+              - 'kms:Revoke*'
+              - 'kms:Disable*'
+              - 'kms:Get*'
+              - 'kms:Delete*'
+              - 'kms:ScheduleKeyDeletion'
+              - 'kms:CancelKeyDeletion'
+              - 'kms:TagResource'
+              - 'kms:UntagResource'
+              - 'kms:Encrypt'
+              - 'kms:Decrypt'
+              - 'kms:ReEncrypt*'
+              - 'kms:GenerateDataKey*'
+              - 'kms:CreateGrant'
+            Resource: '*'
+          - Sid: Allow ECR to use the key
+            Effect: Allow
+            Principal:
+              Service: ecr.amazonaws.com
+            Action:
+              - 'kms:Decrypt'
+              - 'kms:DescribeKey'
+              - 'kms:Encrypt'
+              - 'kms:ReEncrypt*'
+              - 'kms:GenerateDataKey*'
+              - 'kms:CreateGrant'
+            Resource: '*'
+      Tags:
+        - Key: Environment
+          Value: !Ref Environment
+
+  ECRKMSKeyAlias:
+    Type: AWS::KMS::Alias
+    Properties:
+      AliasName: !Sub 'alias/${AWS::StackName}-${Environment}-ecr'
+      TargetKeyId: !Ref ECRKMSKey
+
+  ############################################################################
+  #                      PARAMETER STORE (IMAGE TAGS)                        #
+  ############################################################################
+
+  # Current Image Tag Parameter
+  CurrentImageTagParameter:
+    Type: AWS::SSM::Parameter
+    Properties:
+      Name: !Sub '/ab-testing/${Environment}/current-image-tag'
+      Description: !Sub 'Current Docker image tag for ${Environment} environment'
+      Type: String
+      Value: 'latest'
+      Tags:
+        Environment: !Ref Environment
+        Service: ab-testing-engine
+        Component: deployment
+
+  # Previous Image Tag Parameter (for rollback)
+  PreviousImageTagParameter:
+    Type: AWS::SSM::Parameter
+    Properties:
+      Name: !Sub '/ab-testing/${Environment}/previous-image-tag'
+      Description: !Sub 'Previous Docker image tag for ${Environment} environment (rollback)'
+      Type: String
+      Value: 'none'
+      Tags:
+        Environment: !Ref Environment
+        Service: ab-testing-engine
+        Component: deployment
+
+  ############################################################################
+  #                           ECR REPOSITORY                                 #
+  ############################################################################
+
+  # ECR Repository
+  ECRRepository:
+    Type: AWS::ECR::Repository
+    Properties:
+      EmptyOnDelete: true
+      EncryptionConfiguration:
+        EncryptionType: KMS
+        KmsKey: !GetAtt ECRKMSKey.Arn
+      ImageScanningConfiguration:
+        ScanOnPush: true
+      ImageTagMutability: IMMUTABLE
+      LifecyclePolicy:
+        LifecyclePolicyText: |
+          {
+            "rules": [
+              {
+                "rulePriority": 1,
+                "description": "Keep only 5 most recent images",
+                "selection": {
+                  "tagStatus": "any",
+                  "countType": "imageCountMoreThan",
+                  "countNumber": 5
+                },
+                "action": {
+                  "type": "expire"
+                }
+              }
+            ]
+          }
+      RepositoryPolicyText:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: AllowPushPull
+            Effect: Allow
+            Principal:
+              AWS: !Sub 'arn:aws:iam::${AWS::AccountId}:root'
+            Action:
+              - 'ecr:GetDownloadUrlForLayer'
+              - 'ecr:BatchGetImage'
+              - 'ecr:BatchCheckLayerAvailability'
+              - 'ecr:PutImage'
+              - 'ecr:InitiateLayerUpload'
+              - 'ecr:UploadLayerPart'
+              - 'ecr:CompleteLayerUpload'
+      Tags:
+        - Key: Environment
+          Value: !Ref Environment
+        - Key: Service
+          Value: ab-testing-engine
+        - Key: Component
+          Value: container-registry
+        - Key: Name
+          Value: !Sub '${AWS::StackName}-${Environment}-ecr'
+
+#------------------------------------------------------
+# Outputs
+#------------------------------------------------------
+Outputs:
+  DynamoDBKMSKey:
+    Value: !GetAtt DynamoDBKMSKey.Arn
+    Export:
+      Name: !Sub '${AWS::StackName}-dynamodb-kms-key'
+
+  ExperimentsTable:
+    Value: !Ref ExperimentsTable
+    Export:
+      Name: !Sub '${AWS::StackName}-experiments-table'
+
+  PersonalizationProfilesTable:
+    Value: !Ref PersonalizationProfilesTable
+    Export:
+      Name: !Sub '${AWS::StackName}-personalization-table'
+
+  EventsTable:
+    Value: !Ref EventsTable
+    Export:
+      Name: !Sub '${AWS::StackName}-events-table'
+
+  AssignmentHistoryTable:
+    Value: !Ref AssignmentHistoryTable
+    Export:
+      Name: !Sub '${AWS::StackName}-assignments-table'
+
+  BatchJobsTable:
+    Value: !Ref BatchJobsTable
+    Export:
+      Name: !Sub '${AWS::StackName}-batch-jobs-table'
+
+  EventLogsBucket:
+    Value: !Ref EventLogsBucket
+    Export:
+      Name: !Sub '${AWS::StackName}-event-logs-bucket'
+
+  LoggingBucket:
+    Value: !Ref LoggingBucket
+    Export:
+      Name: !Sub '${AWS::StackName}-logging-bucket'
+
+  ECRRepository:
+    Value: !Ref ECRRepository
+    Export:
+      Name: !Sub '${AWS::StackName}-ecr-repository'
+
+  ECRRepositoryUri:
+    Value: !Sub '${AWS::AccountId}.dkr.ecr.${AWS::Region}.amazonaws.com/${ECRRepository}'
+    Export:
+      Name: !Sub '${AWS::StackName}-ecr-repository-uri'
