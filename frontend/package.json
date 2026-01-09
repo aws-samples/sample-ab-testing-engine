@@ -14,7 +14,7 @@
     "ab-testing-engine-sdk": "file:../sdk",
     "react": "^18.2.0",
     "react-dom": "^18.2.0",
-    "react-router-dom": "^6.20.1"
+    "react-router-dom": "^6.30.3"
   },
   "devDependencies": {
     "@testing-library/jest-dom": "^6.1.4",
